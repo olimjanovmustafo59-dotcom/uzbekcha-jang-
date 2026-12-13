@@ -3,6 +3,8 @@ import {
   Check,
   Copy,
   Crown,
+  ExternalLink,
+  LogIn,
   LogOut,
   Play,
   Shield,
@@ -10,15 +12,20 @@ import {
   Users,
   Wifi,
 } from 'lucide-react';
-import { RoomPublicState } from '../game/multiplayerTypes';
+import { PUBLIC_VERCEL_URL } from '../game/multiplayer';
+import type { MultiplayerAuthUser, RoomPublicState } from '../game/multiplayerTypes';
 
 interface LobbyScreenProps {
   initialRoomCode?: string;
+  authReady: boolean;
+  authUser: MultiplayerAuthUser | null;
   roomState: RoomPublicState | null;
   myPlayerId: string | null;
   connecting: boolean;
   error: string | null;
   hasSavedSolo: boolean;
+  onGoogleSignIn: () => void;
+  onGoogleSignOut: () => void;
   onCreateRoom: (playerName: string) => void;
   onJoinRoom: (roomCode: string, playerName: string) => void;
   onToggleReady: (ready: boolean) => void;
@@ -32,11 +39,15 @@ const NAME_KEY = 'buyuk_saltanat_player_name';
 
 export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   initialRoomCode = '',
+  authReady,
+  authUser,
   roomState,
   myPlayerId,
   connecting,
   error,
   hasSavedSolo,
+  onGoogleSignIn,
+  onGoogleSignOut,
   onCreateRoom,
   onJoinRoom,
   onToggleReady,
@@ -59,6 +70,19 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
     if (initialRoomCode) setJoinCode(initialRoomCode);
   }, [initialRoomCode]);
 
+  useEffect(() => {
+    if (authUser?.displayName) {
+      try {
+        const saved = localStorage.getItem(NAME_KEY);
+        if (!saved) {
+          setPlayerName(authUser.displayName.slice(0, 20));
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }, [authUser]);
+
   const persistName = (val: string) => {
     setPlayerName(val);
     try {
@@ -71,7 +95,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   const me = roomState?.players.find((p) => p.playerId === myPlayerId);
   const isHost = Boolean(roomState && myPlayerId && roomState.hostId === myPlayerId);
   const inviteUrl = roomState
-    ? `${window.location.origin}${window.location.pathname}?room=${roomState.roomCode}`
+    ? `${PUBLIC_VERCEL_URL}?room=${roomState.roomCode}`
     : '';
 
   const copyInvite = () => {
@@ -134,6 +158,10 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                     {roomState.roomCode}
                   </span>
                 </h2>
+                <div className="flex items-center gap-1.5 text-[11px] text-[#9b9382] mt-1">
+                  <ExternalLink className="w-3 h-3 text-[#c9a55c]" />
+                  <span>uzbekcha-jang.vercel.app?room={roomState.roomCode}</span>
+                </div>
               </div>
 
               <div className="flex items-center gap-2">
@@ -210,7 +238,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/10">
               <div className="text-[11px] text-[#a8a08e]">
-                Kod yoki havolani do‘stlaringizga yuboring. Xaritada sun’iy botlar bo‘lmaydi — har bir qal’a haqiqiy do‘stingizga tegishli!
+                Taklif havolasini (uzbekcha-jang.vercel.app) do‘stlaringizga yuboring. Xaritada sun’iy botlar bo‘lmaydi — har bir qal’a haqiqiy do‘stingizga tegishli!
               </div>
               <div className="flex items-center gap-2.5 ml-auto">
                 {!isHost && me && (
@@ -258,47 +286,82 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                   Xona oching yoki do‘stingizning 5 harfli kodini kiriting. Xaritada faqat siz va ulangan do‘stlaringiz bo‘ladi — hech qanday bot yo‘q!
                 </p>
 
-                <div className="flex flex-col gap-1.5 mt-1">
-                  <label className="text-[11px] text-[#aea594]">Sarkarda ismingiz</label>
-                  <input
-                    type="text"
-                    maxLength={20}
-                    value={playerName}
-                    onChange={(e) => persistName(e.target.value)}
-                    placeholder="Masalan: Amir Temur"
-                    className="w-full px-3 py-2 rounded-lg bg-[#0d1118] border border-white/15 focus:border-[#d4a44a] outline-none text-xs text-[#f4ede0]"
-                  />
-                </div>
+                {!authReady ? (
+                  <div className="rounded-lg bg-[#0d1118] border border-white/10 p-3 text-xs text-[#9b9382]">
+                    Onlayn tizim yuklanmoqda...
+                  </div>
+                ) : !authUser ? (
+                  <div className="rounded-lg bg-[#161d29] border border-[#b49256]/35 p-3.5 flex flex-col gap-2.5">
+                    <div className="text-xs text-[#dfd5bf]">
+                      <strong>uzbekcha-jang.vercel.app</strong> orqali do‘stlar bilan onlayn o‘ynash uchun Google hisobingiz bilan kiring.
+                    </div>
+                    <button
+                      disabled={connecting}
+                      onClick={onGoogleSignIn}
+                      className="w-full py-2.5 rounded-lg bg-[#c58e2e] hover:bg-[#d89f3b] disabled:opacity-50 text-[#111317] text-xs font-bold flex items-center justify-center gap-2"
+                    >
+                      <LogIn className="w-4 h-4" />
+                      <span>{connecting ? 'Kirilmoqda...' : 'Google bilan Kirish'}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#161d29] border border-white/10 text-[11px]">
+                      <span className="text-[#c5d6f0] truncate">
+                        Hisob: <strong>{authUser.displayName}</strong>
+                      </span>
+                      <button
+                        onClick={onGoogleSignOut}
+                        className="text-[#e89f99] hover:text-white underline shrink-0"
+                      >
+                        Chiqish
+                      </button>
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-[11px] text-[#aea594]">Sarkarda ismingiz</label>
+                      <input
+                        type="text"
+                        maxLength={20}
+                        value={playerName}
+                        onChange={(e) => persistName(e.target.value)}
+                        placeholder="Masalan: Amir Temur"
+                        className="w-full px-3 py-2 rounded-lg bg-[#0d1118] border border-white/15 focus:border-[#d4a44a] outline-none text-xs text-[#f4ede0]"
+                      />
+                    </div>
+                  </>
+                )}
               </div>
 
-              <div className="flex flex-col gap-2.5 pt-2">
-                <button
-                  disabled={connecting}
-                  onClick={() => onCreateRoom(playerName.trim() || 'Amir')}
-                  className="w-full py-2.5 rounded-lg bg-[#c58e2e] hover:bg-[#d89f3b] disabled:opacity-50 text-[#111317] text-xs font-bold flex items-center justify-center gap-2"
-                >
-                  <Crown className="w-4 h-4" />
-                  <span>{connecting ? 'Ulanmoqda...' : 'Yangi Onlayn Xona Ochish'}</span>
-                </button>
-
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    maxLength={6}
-                    value={joinCode}
-                    onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                    placeholder="XONA KODI"
-                    className="flex-1 px-3 py-2 rounded-lg bg-[#0d1118] border border-white/15 focus:border-[#d4a44a] outline-none text-xs font-mono-num tracking-widest uppercase text-[#f4ede0]"
-                  />
+              {authReady && authUser && (
+                <div className="flex flex-col gap-2.5 pt-2">
                   <button
-                    disabled={connecting || joinCode.trim().length < 4}
-                    onClick={() => onJoinRoom(joinCode, playerName.trim() || 'Sarkarda')}
-                    className="px-4 py-2 rounded-lg bg-[#243247] hover:bg-[#314461] disabled:opacity-45 border border-[#6184b8]/40 text-xs font-bold text-[#e6eefb]"
+                    disabled={connecting}
+                    onClick={() => onCreateRoom(playerName.trim() || 'Amir')}
+                    className="w-full py-2.5 rounded-lg bg-[#c58e2e] hover:bg-[#d89f3b] disabled:opacity-50 text-[#111317] text-xs font-bold flex items-center justify-center gap-2"
                   >
-                    Qo‘shilish
+                    <Crown className="w-4 h-4" />
+                    <span>{connecting ? 'Ulanmoqda...' : 'Yangi Onlayn Xona Ochish'}</span>
                   </button>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      maxLength={6}
+                      value={joinCode}
+                      onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                      placeholder="XONA KODI"
+                      className="flex-1 px-3 py-2 rounded-lg bg-[#0d1118] border border-white/15 focus:border-[#d4a44a] outline-none text-xs font-mono-num tracking-widest uppercase text-[#f4ede0]"
+                    />
+                    <button
+                      disabled={connecting || joinCode.trim().length < 5}
+                      onClick={() => onJoinRoom(joinCode, playerName.trim() || 'Sarkarda')}
+                      className="px-4 py-2 rounded-lg bg-[#243247] hover:bg-[#314461] disabled:opacity-45 border border-[#6184b8]/40 text-xs font-bold text-[#e6eefb]"
+                    >
+                      Qo‘shilish
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
             {/* Mode 2: Solo vs AI Bots */}

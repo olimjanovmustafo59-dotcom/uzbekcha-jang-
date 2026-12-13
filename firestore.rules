@@ -1,0 +1,368 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Pillar 3: Hardened global primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.size() == 5 && code.matches('^[A-Z0-9]{5}$');
+    }
+
+    function isValidColor(c) {
+      return c is string && c.size() == 7 && c.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isRoomMember(roomCode) {
+      return isSignedIn()
+        && isValidRoomCode(roomCode)
+        && exists(/databases/$(database)/documents/rooms/$(roomCode))
+        && request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomCode)).data.memberIds;
+    }
+
+    function isRoomMemberAfter(roomCode) {
+      return isSignedIn()
+        && isValidRoomCode(roomCode)
+        && existsAfter(/databases/$(database)/documents/rooms/$(roomCode))
+        && request.auth.uid in getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.memberIds;
+    }
+
+    // Pillar 2: Entity validation blueprints
+    function isValidResourceBundle(r) {
+      return r is map
+        && r.keys().hasAll(['food', 'wood', 'stone', 'iron', 'gold', 'weapons'])
+        && r.keys().hasOnly(['food', 'wood', 'stone', 'iron', 'gold', 'weapons'])
+        && r.food is number && r.food >= 0
+        && r.wood is number && r.wood >= 0
+        && r.stone is number && r.stone >= 0
+        && r.iron is number && r.iron >= 0
+        && r.gold is number && r.gold >= 0
+        && r.weapons is number && r.weapons >= 0;
+    }
+
+    function isValidArmyCounts(u) {
+      return u is map
+        && u.keys().hasAll(['swordsman', 'spearman', 'heavy_infantry', 'shield_warrior', 'archer', 'crossbowman', 'cavalry', 'ram', 'catapult'])
+        && u.keys().hasOnly(['swordsman', 'spearman', 'heavy_infantry', 'shield_warrior', 'archer', 'crossbowman', 'cavalry', 'ram', 'catapult'])
+        && u.swordsman is int && u.swordsman >= 0
+        && u.spearman is int && u.spearman >= 0
+        && u.heavy_infantry is int && u.heavy_infantry >= 0
+        && u.shield_warrior is int && u.shield_warrior >= 0
+        && u.archer is int && u.archer >= 0
+        && u.crossbowman is int && u.crossbowman >= 0
+        && u.cavalry is int && u.cavalry >= 0
+        && u.ram is int && u.ram >= 0
+        && u.catapult is int && u.catapult >= 0;
+    }
+
+    function isValidRoom(d, roomCode) {
+      return d.keys().hasAll(['roomCode', 'hostId', 'started', 'playerCount', 'memberIds', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['roomCode', 'hostId', 'started', 'playerCount', 'memberIds', 'createdAt', 'updatedAt'])
+        && d.roomCode == roomCode
+        && isValidRoomCode(d.roomCode)
+        && isValidId(d.hostId)
+        && d.started is bool
+        && d.playerCount is int && d.playerCount >= 1 && d.playerCount <= 6
+        && d.memberIds is list && d.memberIds.size() >= 1 && d.memberIds.size() <= 6
+        && d.memberIds[0] is string && d.memberIds[0].size() <= 128
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidRoomPlayer(d, roomCode, playerId) {
+      return d.keys().hasAll(['playerId', 'roomCode', 'name', 'bannerColor', 'castleName', 'seatIndex', 'settlementId', 'ready', 'isHost', 'resources', 'resourcesUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['playerId', 'roomCode', 'name', 'bannerColor', 'castleName', 'seatIndex', 'settlementId', 'ready', 'isHost', 'resources', 'resourcesUpdatedAtMs', 'createdAt', 'updatedAt'])
+        && d.playerId == playerId
+        && isValidId(d.playerId)
+        && d.roomCode == roomCode
+        && isValidRoomCode(d.roomCode)
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 24
+        && isValidColor(d.bannerColor)
+        && d.castleName is string && d.castleName.size() >= 1 && d.castleName.size() <= 48
+        && d.seatIndex is int && d.seatIndex >= 0 && d.seatIndex <= 5
+        && isValidId(d.settlementId)
+        && d.ready is bool
+        && d.isHost is bool
+        && isValidResourceBundle(d.resources)
+        && d.resourcesUpdatedAtMs is number && d.resourcesUpdatedAtMs >= 0
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidRoomSettlement(d, roomCode, settlementId) {
+      return d.keys().hasAll(['id', 'roomCode', 'ownerPlayerId', 'name', 'kingdomName', 'castleLevel', 'territoryRadius', 'governor', 'bannerColor', 'worldX', 'worldZ', 'buildings', 'garrison', 'defenseRating', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['id', 'roomCode', 'ownerPlayerId', 'name', 'kingdomName', 'castleLevel', 'territoryRadius', 'governor', 'bannerColor', 'worldX', 'worldZ', 'buildings', 'garrison', 'defenseRating', 'createdAt', 'updatedAt'])
+        && d.id == settlementId
+        && isValidId(d.id)
+        && d.roomCode == roomCode
+        && isValidRoomCode(d.roomCode)
+        && isValidId(d.ownerPlayerId)
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 64
+        && d.kingdomName is string && d.kingdomName.size() >= 1 && d.kingdomName.size() <= 64
+        && d.castleLevel is int && d.castleLevel >= 1 && d.castleLevel <= 7
+        && d.territoryRadius is number && d.territoryRadius >= 10 && d.territoryRadius <= 64
+        && d.governor in ['none', 'steward', 'marshal', 'architect', 'quartermaster']
+        && isValidColor(d.bannerColor)
+        && d.worldX is number && d.worldX >= -120 && d.worldX <= 120
+        && d.worldZ is number && d.worldZ >= -120 && d.worldZ <= 120
+        && d.buildings is list && d.buildings.size() >= 1 && d.buildings.size() <= 60
+        && d.buildings[0] is map
+        && isValidArmyCounts(d.garrison)
+        && d.defenseRating is number && d.defenseRating >= 0
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidRoomVillage(d, roomCode, villageId) {
+      return d.keys().hasAll(['id', 'roomCode', 'name', 'worldX', 'worldZ', 'ownerPlayerId', 'specialty', 'bonusPerSec', 'claimCost', 'territoryRadius', 'convertedToCastle', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['id', 'roomCode', 'name', 'worldX', 'worldZ', 'ownerPlayerId', 'specialty', 'bonusPerSec', 'claimCost', 'territoryRadius', 'convertedToCastle', 'createdAt', 'updatedAt'])
+        && d.id == villageId
+        && isValidId(d.id)
+        && d.roomCode == roomCode
+        && isValidRoomCode(d.roomCode)
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 64
+        && d.worldX is number && d.worldX >= -120 && d.worldX <= 120
+        && d.worldZ is number && d.worldZ >= -120 && d.worldZ <= 120
+        && d.ownerPlayerId is string && d.ownerPlayerId.size() <= 128
+        && d.specialty in ['food', 'wood', 'stone', 'iron', 'gold', 'weapons']
+        && d.bonusPerSec is number && d.bonusPerSec >= 0 && d.bonusPerSec <= 25
+        && d.claimCost is map
+        && d.territoryRadius is number && d.territoryRadius >= 5 && d.territoryRadius <= 30
+        && d.convertedToCastle is bool
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    function isValidRoomArmy(d, roomCode, armyId) {
+      return d.keys().hasAll(['id', 'roomCode', 'ownerPlayerId', 'ownerName', 'name', 'originSettlementId', 'targetSettlementId', 'units', 'route', 'worldX', 'worldZ', 'heading', 'totalDistance', 'dispatchedAtMs', 'durationMs', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['id', 'roomCode', 'ownerPlayerId', 'ownerName', 'name', 'originSettlementId', 'targetSettlementId', 'units', 'route', 'worldX', 'worldZ', 'heading', 'totalDistance', 'dispatchedAtMs', 'durationMs', 'status', 'createdAt', 'updatedAt'])
+        && d.id == armyId
+        && isValidId(d.id)
+        && d.roomCode == roomCode
+        && isValidRoomCode(d.roomCode)
+        && isValidId(d.ownerPlayerId)
+        && d.ownerName is string && d.ownerName.size() >= 1 && d.ownerName.size() <= 24
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 48
+        && isValidId(d.originSettlementId)
+        && isValidId(d.targetSettlementId)
+        && isValidArmyCounts(d.units)
+        && d.route is list && d.route.size() >= 1 && d.route.size() <= 16
+        && d.route[0] is map
+        && d.worldX is number && d.worldX >= -120 && d.worldX <= 120
+        && d.worldZ is number && d.worldZ >= -120 && d.worldZ <= 120
+        && d.heading is number
+        && d.totalDistance is number && d.totalDistance >= 0
+        && d.dispatchedAtMs is number && d.dispatchedAtMs >= 0
+        && d.durationMs is number && d.durationMs >= 0
+        && d.status in ['marching', 'arrived', 'completed']
+        && d.createdAt is timestamp
+        && d.updatedAt is timestamp;
+    }
+
+    match /rooms/{roomCode} {
+      // Single-doc get allowed for signed-in users who know the 5-char room code; list restricted strictly to members
+      allow get: if isSignedIn() && isValidRoomCode(roomCode);
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberIds;
+
+      allow create: if isSignedIn()
+        && isValidRoomCode(roomCode)
+        && isValidRoom(incoming(), roomCode)
+        && incoming().hostId == request.auth.uid
+        && incoming().started == false
+        && incoming().playerCount == 1
+        && incoming().memberIds.size() == 1
+        && incoming().memberIds[0] == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidRoomCode(roomCode)
+        && isValidRoom(incoming(), roomCode)
+        && incoming().roomCode == existing().roomCode
+        && incoming().hostId == existing().hostId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Join Room (strictly preserves all existing members and appends caller)
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'playerCount', 'updatedAt'])
+            && existing().playerCount < 6
+            && !(request.auth.uid in existing().memberIds)
+            && request.auth.uid in incoming().memberIds
+            && incoming().memberIds.hasAll(existing().memberIds)
+            && incoming().memberIds.size() == existing().memberIds.size() + 1
+            && incoming().playerCount == existing().playerCount + 1
+          )
+          // Action: Host Starts Match (terminal lock: cannot revert started -> false)
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['started', 'updatedAt'])
+            && existing().hostId == request.auth.uid
+            && existing().started == false
+            && incoming().started == true
+          )
+          // Action: Leave Room (strictly removes only caller from existing members)
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'playerCount', 'updatedAt'])
+            && request.auth.uid in existing().memberIds
+            && !(request.auth.uid in incoming().memberIds)
+            && existing().memberIds.hasAll(incoming().memberIds)
+            && incoming().memberIds.size() == existing().memberIds.size() - 1
+            && incoming().playerCount == existing().playerCount - 1
+          )
+        );
+
+      match /players/{playerId} {
+        allow get, list: if isRoomMember(roomCode);
+
+        allow create: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && isValidId(playerId)
+          && playerId == request.auth.uid
+          && isValidRoomPlayer(incoming(), roomCode, playerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isRoomMember(roomCode) || isRoomMemberAfter(roomCode));
+
+        allow update: if isRoomMember(roomCode)
+          && isValidId(playerId)
+          && playerId == request.auth.uid
+          && isValidRoomPlayer(incoming(), roomCode, playerId)
+          && incoming().playerId == existing().playerId
+          && incoming().roomCode == existing().roomCode
+          && incoming().seatIndex == existing().seatIndex
+          && incoming().isHost == existing().isHost
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['ready', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['resources', 'resourcesUpdatedAtMs', 'updatedAt'])
+          );
+      }
+
+      match /settlements/{settlementId} {
+        allow get, list: if isRoomMember(roomCode);
+
+        allow create: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && isValidId(settlementId)
+          && isValidRoomSettlement(incoming(), roomCode, settlementId)
+          && incoming().ownerPlayerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isRoomMember(roomCode) || isRoomMemberAfter(roomCode));
+
+        allow update: if isRoomMember(roomCode)
+          && isValidId(settlementId)
+          && isValidRoomSettlement(incoming(), roomCode, settlementId)
+          && incoming().id == existing().id
+          && incoming().roomCode == existing().roomCode
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Owner actions: build, upgrade, repair, expand border, governor, train/dispatch
+            (
+              existing().ownerPlayerId == request.auth.uid
+              && incoming().ownerPlayerId == existing().ownerPlayerId
+              && (
+                incoming().diff(existing()).affectedKeys().hasOnly(['buildings', 'castleLevel', 'territoryRadius', 'defenseRating', 'updatedAt'])
+                || incoming().diff(existing()).affectedKeys().hasOnly(['governor', 'defenseRating', 'updatedAt'])
+                || incoming().diff(existing()).affectedKeys().hasOnly(['garrison', 'updatedAt'])
+              )
+            )
+            // Attacker conquest or siege damage on opponent castle
+            || (
+              existing().ownerPlayerId != request.auth.uid
+              && (
+                (
+                  incoming().diff(existing()).affectedKeys().hasOnly(['ownerPlayerId', 'kingdomName', 'bannerColor', 'buildings', 'garrison', 'defenseRating', 'updatedAt'])
+                  && incoming().ownerPlayerId == request.auth.uid
+                )
+                || incoming().diff(existing()).affectedKeys().hasOnly(['buildings', 'defenseRating', 'updatedAt'])
+              )
+            )
+          );
+      }
+
+      match /villages/{villageId} {
+        allow get, list: if isRoomMember(roomCode);
+
+        allow create: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && isValidId(villageId)
+          && isValidRoomVillage(incoming(), roomCode, villageId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (isRoomMember(roomCode) && incoming().ownerPlayerId == request.auth.uid)
+            || (isRoomMemberAfter(roomCode) && incoming().ownerPlayerId == '')
+          );
+
+        allow update: if isRoomMember(roomCode)
+          && isValidId(villageId)
+          && isValidRoomVillage(incoming(), roomCode, villageId)
+          && incoming().id == existing().id
+          && incoming().roomCode == existing().roomCode
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Claim neutral village
+            (
+              existing().ownerPlayerId == ''
+              && incoming().ownerPlayerId == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['ownerPlayerId', 'updatedAt'])
+            )
+            // Action: Convert owned village to castle
+            || (
+              existing().ownerPlayerId == request.auth.uid
+              && existing().convertedToCastle == false
+              && incoming().convertedToCastle == true
+              && incoming().diff(existing()).affectedKeys().hasOnly(['convertedToCastle', 'updatedAt'])
+            )
+          );
+      }
+
+      match /armies/{armyId} {
+        allow get, list: if isRoomMember(roomCode);
+
+        allow create: if isRoomMember(roomCode)
+          && isValidId(armyId)
+          && isValidRoomArmy(incoming(), roomCode, armyId)
+          && incoming().ownerPlayerId == request.auth.uid
+          && incoming().status == 'marching'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isRoomMember(roomCode)
+          && isValidId(armyId)
+          && existing().ownerPlayerId == request.auth.uid
+          && existing().status != 'completed'
+          && isValidRoomArmy(incoming(), roomCode, armyId)
+          && incoming().id == existing().id
+          && incoming().roomCode == existing().roomCode
+          && incoming().ownerPlayerId == existing().ownerPlayerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && (incoming().status == 'arrived' || incoming().status == 'completed');
+      }
+    }
+  }
+}

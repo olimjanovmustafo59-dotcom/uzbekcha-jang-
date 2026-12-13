@@ -48,7 +48,53 @@ const SOLO_STORAGE_KEY = 'buyuk_saltanat_save_v2';
 
 type AppScreen = 'lobby' | 'solo' | 'online';
 
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Kutilmagan xatolik yuz berdi.' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="w-screen h-screen bg-[#0b0f16] text-[#f0e6d2] flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-[#121721] border border-[#c9524a]/60 rounded-2xl p-6 text-center flex flex-col gap-3 shadow-2xl">
+            <h2 className="font-display text-lg font-bold text-[#f6efe0]">
+              Aloqa yoki Ruxsat Xatoligi
+            </h2>
+            <p className="text-xs text-[#cfc7b4] break-words">
+              {this.state.message}
+            </p>
+            <button
+              onClick={() => window.location.reload()}
+              className="mt-2 py-2.5 px-4 rounded-lg bg-[#c58e2e] hover:bg-[#d89f3b] text-[#111317] text-xs font-bold"
+            >
+              Sahifani Yangilash
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
+  return (
+    <AppErrorBoundary>
+      <GameAppShell />
+    </AppErrorBoundary>
+  );
+}
+
+function GameAppShell() {
   const [screen, setScreen] = useState<AppScreen>('lobby');
   const [gameState, setGameState] = useState<GameState>(() => loadSavedGameState());
   const [confirmReset, setConfirmReset] = useState(false);
@@ -208,7 +254,7 @@ export default function App() {
 
   const handleLeaveToLobby = () => {
     if (screen === 'online') {
-      multiplayerClient.leaveRoom();
+      void multiplayerClient.leaveRoom();
     } else if (screen === 'solo') {
       saveGameState(gameState);
       setHasSavedSolo(true);
@@ -226,14 +272,13 @@ export default function App() {
     rotation: number,
   ): string | undefined => {
     if (screen === 'online') {
-      return multiplayerClient.sendAction({
-        type: 'action:construct',
+      return multiplayerClient.constructBuilding(
         settlementId,
-        buildingType: type,
+        type,
         localX,
         localZ,
         rotation,
-      });
+      );
     }
     let errMsg: string | undefined;
     setGameState((prev) => {
@@ -254,11 +299,7 @@ export default function App() {
 
   const handleUpgrade = (settlementId: string, buildingId: string): string | undefined => {
     if (screen === 'online') {
-      return multiplayerClient.sendAction({
-        type: 'action:upgrade',
-        settlementId,
-        buildingId,
-      });
+      return multiplayerClient.upgradeBuilding(settlementId, buildingId);
     }
     let errMsg: string | undefined;
     setGameState((prev) => {
@@ -272,11 +313,7 @@ export default function App() {
 
   const handleRepair = (settlementId: string, buildingId: string): string | undefined => {
     if (screen === 'online') {
-      return multiplayerClient.sendAction({
-        type: 'action:repair',
-        settlementId,
-        buildingId,
-      });
+      return multiplayerClient.repairBuilding(settlementId, buildingId);
     }
     let errMsg: string | undefined;
     setGameState((prev) => {
@@ -290,10 +327,7 @@ export default function App() {
 
   const handleExpandTerritory = (settlementId: string): string | undefined => {
     if (screen === 'online') {
-      return multiplayerClient.sendAction({
-        type: 'action:expandTerritory',
-        settlementId,
-      });
+      return multiplayerClient.expandTerritory(settlementId);
     }
     let errMsg: string | undefined;
     setGameState((prev) => {
@@ -307,11 +341,7 @@ export default function App() {
 
   const handleAssignGovernor = (settlementId: string, gov: GovernorRole) => {
     if (screen === 'online') {
-      multiplayerClient.sendAction({
-        type: 'action:assignGovernor',
-        settlementId,
-        governor: gov,
-      });
+      multiplayerClient.assignGovernor(settlementId, gov);
       return;
     }
     setGameState((prev) => {
@@ -323,10 +353,7 @@ export default function App() {
 
   const handleClaimVillage = (villageId: string): string | undefined => {
     if (screen === 'online') {
-      return multiplayerClient.sendAction({
-        type: 'action:claimVillage',
-        villageId,
-      });
+      return multiplayerClient.claimVillage(villageId);
     }
     let errMsg: string | undefined;
     setGameState((prev) => {
@@ -340,11 +367,7 @@ export default function App() {
 
   const handleClaimOpenLand = (worldX: number, worldZ: number): string | undefined => {
     if (screen === 'online') {
-      return multiplayerClient.sendAction({
-        type: 'action:claimOpenLand',
-        worldX,
-        worldZ,
-      });
+      return multiplayerClient.claimOpenLand(worldX, worldZ);
     }
     let errMsg: string | undefined;
     setGameState((prev) => {
@@ -358,10 +381,7 @@ export default function App() {
 
   const handleConvertVillageToCastle = (villageId: string): string | undefined => {
     if (screen === 'online') {
-      return multiplayerClient.sendAction({
-        type: 'action:convertVillage',
-        villageId,
-      });
+      return multiplayerClient.convertVillageToCastle(villageId);
     }
     let errMsg: string | undefined;
     setGameState((prev) => {
@@ -379,12 +399,7 @@ export default function App() {
     count: number,
   ): string | undefined => {
     if (screen === 'online') {
-      return multiplayerClient.sendAction({
-        type: 'action:trainUnit',
-        settlementId,
-        unitType: unit,
-        count,
-      });
+      return multiplayerClient.trainUnit(settlementId, unit, count);
     }
     let errMsg: string | undefined;
     setGameState((prev) => {
@@ -402,12 +417,7 @@ export default function App() {
     units: ArmyCounts,
   ): string | undefined => {
     if (screen === 'online') {
-      return multiplayerClient.sendAction({
-        type: 'action:dispatchArmy',
-        originSettlementId: originId,
-        targetSettlementId: targetId,
-        units,
-      });
+      return multiplayerClient.dispatchArmy(originId, targetId, units);
     }
     let errMsg: string | undefined;
     setGameState((prev) => {
@@ -421,10 +431,7 @@ export default function App() {
 
   const handleLaunchBattle = (armyId: string) => {
     if (screen === 'online') {
-      multiplayerClient.sendAction({
-        type: 'action:launchBattle',
-        armyId,
-      });
+      multiplayerClient.launchBattle(armyId);
       return;
     }
     setGameState((prev) => {
@@ -436,11 +443,7 @@ export default function App() {
 
   const handleBattleComplete = (result: BattleResultSummary) => {
     if (screen === 'online') {
-      multiplayerClient.sendAction({
-        type: 'action:completeBattle',
-        result,
-      });
-      multiplayerClient.clearActiveBattle();
+      multiplayerClient.completeBattle(result);
       return;
     }
     setGameState((prev) => {
@@ -462,20 +465,34 @@ export default function App() {
     return (
       <LobbyScreen
         initialRoomCode={initialRoomCode}
+        authReady={multiplayerClient.authReady}
+        authUser={multiplayerClient.authUser}
         roomState={mpRoom}
         myPlayerId={multiplayerClient.playerId}
         connecting={multiplayerClient.connecting}
         error={multiplayerClient.lastError}
         hasSavedSolo={hasSavedSolo}
+        onGoogleSignIn={() => {
+          void multiplayerClient.signInWithGoogle();
+        }}
+        onGoogleSignOut={() => {
+          void multiplayerClient.signOutUser();
+        }}
         onCreateRoom={(name) => {
-          multiplayerClient.createRoom(name).catch(() => {});
+          void multiplayerClient.createRoom(name);
         }}
         onJoinRoom={(code, name) => {
-          multiplayerClient.joinRoom(code, name).catch(() => {});
+          void multiplayerClient.joinRoom(code, name);
         }}
-        onToggleReady={(ready) => multiplayerClient.setReady(ready)}
-        onStartRoom={() => multiplayerClient.startGame()}
-        onLeaveRoom={() => multiplayerClient.leaveRoom()}
+        onToggleReady={(ready) => {
+          void multiplayerClient.setReady(ready);
+        }}
+        onStartRoom={() => {
+          void multiplayerClient.startGame();
+        }}
+        onLeaveRoom={() => {
+          void multiplayerClient.leaveRoom();
+        }}
         onPlaySolo={handlePlaySolo}
         onClearError={() => multiplayerClient.clearError()}
       />

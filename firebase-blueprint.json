@@ -1,0 +1,361 @@
+{
+  "entities": {
+    "Room": {
+      "title": "Room",
+      "description": "Online multiplayer game room hosted by a player.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^[A-Z0-9]{5}$",
+          "description": "Unique 5-character uppercase room code."
+        },
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the room host."
+        },
+        "started": {
+          "type": "boolean",
+          "description": "Whether the match has started."
+        },
+        "playerCount": {
+          "type": "integer",
+          "description": "Current number of joined players (1-6)."
+        },
+        "memberIds": {
+          "type": "array",
+          "description": "Bounded list of joined player UIDs (max 6)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of room creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last room update."
+        }
+      },
+      "required": ["roomCode", "hostId", "started", "playerCount", "memberIds", "createdAt", "updatedAt"]
+    },
+    "RoomPlayer": {
+      "title": "RoomPlayer",
+      "description": "Player state and resources within a multiplayer room.",
+      "type": "object",
+      "properties": {
+        "playerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^[A-Z0-9]{5}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "bannerColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "castleName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "seatIndex": {
+          "type": "integer"
+        },
+        "settlementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "isHost": {
+          "type": "boolean"
+        },
+        "resources": {
+          "type": "object"
+        },
+        "resourcesUpdatedAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "playerId",
+        "roomCode",
+        "name",
+        "bannerColor",
+        "castleName",
+        "seatIndex",
+        "settlementId",
+        "ready",
+        "isHost",
+        "resources",
+        "resourcesUpdatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomSettlement": {
+      "title": "RoomSettlement",
+      "description": "A player-owned castle settlement in a multiplayer room.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^[A-Z0-9]{5}$"
+        },
+        "ownerPlayerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "kingdomName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "castleLevel": {
+          "type": "integer"
+        },
+        "territoryRadius": {
+          "type": "number"
+        },
+        "governor": {
+          "type": "string",
+          "enum": ["none", "steward", "marshal", "architect", "quartermaster"]
+        },
+        "bannerColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "worldX": { "type": "number" },
+        "worldZ": { "type": "number" },
+        "buildings": { "type": "array" },
+        "garrison": { "type": "object" },
+        "defenseRating": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "roomCode",
+        "ownerPlayerId",
+        "name",
+        "kingdomName",
+        "castleLevel",
+        "territoryRadius",
+        "governor",
+        "bannerColor",
+        "worldX",
+        "worldZ",
+        "buildings",
+        "garrison",
+        "defenseRating",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomVillage": {
+      "title": "RoomVillage",
+      "description": "A claimable village or open-land outpost in a multiplayer room.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^[A-Z0-9]{5}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "worldX": { "type": "number" },
+        "worldZ": { "type": "number" },
+        "ownerPlayerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "specialty": {
+          "type": "string",
+          "enum": ["food", "wood", "stone", "iron", "gold", "weapons"]
+        },
+        "bonusPerSec": { "type": "number" },
+        "claimCost": { "type": "object" },
+        "territoryRadius": { "type": "number" },
+        "convertedToCastle": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "roomCode",
+        "name",
+        "worldX",
+        "worldZ",
+        "ownerPlayerId",
+        "specialty",
+        "bonusPerSec",
+        "claimCost",
+        "territoryRadius",
+        "convertedToCastle",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomArmy": {
+      "title": "RoomArmy",
+      "description": "A marching army moving between settlements in a multiplayer room.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^[A-Z0-9]{5}$"
+        },
+        "ownerPlayerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "originSettlementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetSettlementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "units": { "type": "object" },
+        "route": { "type": "array" },
+        "worldX": { "type": "number" },
+        "worldZ": { "type": "number" },
+        "heading": { "type": "number" },
+        "totalDistance": { "type": "number" },
+        "dispatchedAtMs": { "type": "number" },
+        "durationMs": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["marching", "arrived", "completed"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "roomCode",
+        "ownerPlayerId",
+        "ownerName",
+        "name",
+        "originSettlementId",
+        "targetSettlementId",
+        "units",
+        "route",
+        "worldX",
+        "worldZ",
+        "heading",
+        "totalDistance",
+        "dispatchedAtMs",
+        "durationMs",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Multiplayer room metadata, host, start state, and bounded member list."
+    },
+    "/rooms/{roomCode}/players/{playerId}": {
+      "schema": { "$ref": "#/entities/RoomPlayer" },
+      "description": "Per-player state, seat, banner color, and resource bank inside a room."
+    },
+    "/rooms/{roomCode}/settlements/{settlementId}": {
+      "schema": { "$ref": "#/entities/RoomSettlement" },
+      "description": "Castles in the room with buildings, garrison, and territory radius."
+    },
+    "/rooms/{roomCode}/villages/{villageId}": {
+      "schema": { "$ref": "#/entities/RoomVillage" },
+      "description": "Claimable neutral or player-owned villages in the room."
+    },
+    "/rooms/{roomCode}/armies/{armyId}": {
+      "schema": { "$ref": "#/entities/RoomArmy" },
+      "description": "Active marching armies and sieges in the room."
+    }
+  }
+}

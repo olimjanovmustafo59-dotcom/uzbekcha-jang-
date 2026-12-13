@@ -1,15 +1,20 @@
 import type {
-  ActiveBattleContext,
   ArmyCounts,
-  BattleResultSummary,
-  BuildingType,
   GovernorRole,
+  MarchWaypoint,
+  PlacedBuilding,
+  ResourceBundle,
+  ResourceKey,
+  Settlement,
   MapVillage,
   MarchingArmy,
-  ResourceBundle,
-  Settlement,
-  UnitType,
-} from './types.ts';
+} from './types';
+
+export interface MultiplayerAuthUser {
+  uid: string;
+  displayName: string;
+  email: string;
+}
 
 export interface RoomPlayerSummary {
   playerId: string;
@@ -38,42 +43,84 @@ export interface RoomPublicState {
   alertMessage?: string;
 }
 
-export type ClientWsMessage =
-  | { type: 'room:create'; playerName: string }
-  | { type: 'room:join'; roomCode: string; playerName: string; reconnectPlayerId?: string }
-  | { type: 'room:ready'; ready: boolean }
-  | { type: 'room:start' }
-  | { type: 'room:leave' }
-  | {
-      type: 'action:construct';
-      settlementId: string;
-      buildingType: BuildingType;
-      localX: number;
-      localZ: number;
-      rotation: number;
-    }
-  | { type: 'action:upgrade'; settlementId: string; buildingId: string }
-  | { type: 'action:repair'; settlementId: string; buildingId: string }
-  | { type: 'action:expandTerritory'; settlementId: string }
-  | { type: 'action:assignGovernor'; settlementId: string; governor: GovernorRole }
-  | { type: 'action:claimVillage'; villageId: string }
-  | { type: 'action:claimOpenLand'; worldX: number; worldZ: number }
-  | { type: 'action:convertVillage'; villageId: string }
-  | { type: 'action:trainUnit'; settlementId: string; unitType: UnitType; count: number }
-  | {
-      type: 'action:dispatchArmy';
-      originSettlementId: string;
-      targetSettlementId?: string;
-      targetPoint?: { x: number; z: number };
-      units: ArmyCounts;
-      isScout?: boolean;
-    }
-  | { type: 'action:launchBattle'; armyId: string }
-  | { type: 'action:completeBattle'; result: BattleResultSummary };
+export interface RoomDoc {
+  roomCode: string;
+  hostId: string;
+  started: boolean;
+  playerCount: number;
+  memberIds: string[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
 
-export type ServerWsMessage =
-  | { type: 'room:state'; state: RoomPublicState }
-  | { type: 'room:tick'; state: RoomPublicState }
-  | { type: 'room:battleReady'; battle: ActiveBattleContext }
-  | { type: 'room:error'; message: string }
-  | { type: 'room:alert'; message: string };
+export interface RoomPlayerDoc {
+  playerId: string;
+  roomCode: string;
+  name: string;
+  bannerColor: string;
+  castleName: string;
+  seatIndex: number;
+  settlementId: string;
+  ready: boolean;
+  isHost: boolean;
+  resources: ResourceBundle;
+  resourcesUpdatedAtMs: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface RoomSettlementDoc {
+  id: string;
+  roomCode: string;
+  ownerPlayerId: string;
+  name: string;
+  kingdomName: string;
+  castleLevel: number;
+  territoryRadius: number;
+  governor: GovernorRole;
+  bannerColor: string;
+  worldX: number;
+  worldZ: number;
+  buildings: PlacedBuilding[];
+  garrison: ArmyCounts;
+  defenseRating: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface RoomVillageDoc {
+  id: string;
+  roomCode: string;
+  name: string;
+  worldX: number;
+  worldZ: number;
+  ownerPlayerId: string;
+  specialty: ResourceKey;
+  bonusPerSec: number;
+  claimCost: Partial<ResourceBundle>;
+  territoryRadius: number;
+  convertedToCastle: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface RoomArmyDoc {
+  id: string;
+  roomCode: string;
+  ownerPlayerId: string;
+  ownerName: string;
+  name: string;
+  originSettlementId: string;
+  targetSettlementId: string;
+  units: ArmyCounts;
+  route: MarchWaypoint[];
+  worldX: number;
+  worldZ: number;
+  heading: number;
+  totalDistance: number;
+  dispatchedAtMs: number;
+  durationMs: number;
+  status: 'marching' | 'arrived' | 'completed';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
