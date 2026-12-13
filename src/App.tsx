@@ -469,7 +469,6 @@ function GameAppShell() {
         initialRoomCode={initialRoomCode}
         telegramName={multiplayerClient.telegramContext.displayName}
         isTelegramMiniApp={multiplayerClient.telegramContext.isMiniApp}
-        anonAuthDisabled={multiplayerClient.anonAuthDisabled}
         roomState={mpRoom}
         myPlayerId={multiplayerClient.playerId}
         connecting={multiplayerClient.connecting}

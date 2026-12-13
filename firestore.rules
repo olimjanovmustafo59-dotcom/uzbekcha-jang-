@@ -1,22 +1,17 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Pillar 4.1: Global default-deny safety net
+    // Global default-deny safety net
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // Pillar 3: Hardened global primitives
     function incoming() {
       return request.resource.data;
     }
 
     function existing() {
       return resource.data;
-    }
-
-    function isSignedIn() {
-      return request.auth != null && request.auth.uid is string && request.auth.uid.size() >= 1 && request.auth.uid.size() <= 128;
     }
 
     function isValidId(id) {
@@ -31,21 +26,25 @@ service cloud.firestore {
       return c is string && c.size() == 7 && c.matches('^#[0-9a-fA-F]{6}$');
     }
 
-    function isRoomMember(roomCode) {
-      return isSignedIn()
-        && isValidRoomCode(roomCode)
-        && exists(/databases/$(database)/documents/rooms/$(roomCode))
-        && request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomCode)).data.memberIds;
+    function roomExists(roomCode) {
+      return isValidRoomCode(roomCode)
+        && exists(/databases/$(database)/documents/rooms/$(roomCode));
     }
 
-    function isRoomMemberAfter(roomCode) {
-      return isSignedIn()
-        && isValidRoomCode(roomCode)
-        && existsAfter(/databases/$(database)/documents/rooms/$(roomCode))
-        && request.auth.uid in getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.memberIds;
+    function roomExistsAfter(roomCode) {
+      return isValidRoomCode(roomCode)
+        && existsAfter(/databases/$(database)/documents/rooms/$(roomCode));
     }
 
-    // Pillar 2: Entity validation blueprints
+    function roomMemberIds(roomCode) {
+      return get(/databases/$(database)/documents/rooms/$(roomCode)).data.memberIds;
+    }
+
+    function roomMemberIdsAfter(roomCode) {
+      return getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.memberIds;
+    }
+
+    // Entity validation blueprints
     function isValidResourceBundle(r) {
       return r is map
         && r.keys().hasAll(['food', 'wood', 'stone', 'iron', 'gold', 'weapons'])
@@ -178,51 +177,44 @@ service cloud.firestore {
     }
 
     match /rooms/{roomCode} {
-      // Single-doc get allowed for signed-in users who know the 5-char room code; list restricted strictly to members
-      allow get: if isSignedIn() && isValidRoomCode(roomCode);
-      allow list: if isSignedIn() && request.auth.uid in resource.data.memberIds;
+      // Room-code capability access: only players who know the 5-char roomCode can get it; listing rooms is blocked
+      allow get: if isValidRoomCode(roomCode);
+      allow list: if false;
 
-      allow create: if isSignedIn()
-        && isValidRoomCode(roomCode)
+      allow create: if isValidRoomCode(roomCode)
         && isValidRoom(incoming(), roomCode)
-        && incoming().hostId == request.auth.uid
         && incoming().started == false
         && incoming().playerCount == 1
         && incoming().memberIds.size() == 1
-        && incoming().memberIds[0] == request.auth.uid
+        && incoming().memberIds[0] == incoming().hostId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isSignedIn()
-        && isValidRoomCode(roomCode)
+      allow update: if isValidRoomCode(roomCode)
         && isValidRoom(incoming(), roomCode)
         && incoming().roomCode == existing().roomCode
         && incoming().hostId == existing().hostId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action: Join Room (strictly preserves all existing members and appends caller)
+          // Action: Join Room by code
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'playerCount', 'updatedAt'])
             && existing().playerCount < 6
-            && !(request.auth.uid in existing().memberIds)
-            && request.auth.uid in incoming().memberIds
             && incoming().memberIds.hasAll(existing().memberIds)
             && incoming().memberIds.size() == existing().memberIds.size() + 1
             && incoming().playerCount == existing().playerCount + 1
           )
-          // Action: Host Starts Match (terminal lock: cannot revert started -> false)
+          // Action: Start Match (terminal lock)
           || (
             incoming().diff(existing()).affectedKeys().hasOnly(['started', 'updatedAt'])
-            && existing().hostId == request.auth.uid
             && existing().started == false
             && incoming().started == true
           )
-          // Action: Leave Room (strictly removes only caller from existing members)
+          // Action: Leave Room
           || (
             incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'playerCount', 'updatedAt'])
-            && request.auth.uid in existing().memberIds
-            && !(request.auth.uid in incoming().memberIds)
+            && existing().playerCount > 1
             && existing().memberIds.hasAll(incoming().memberIds)
             && incoming().memberIds.size() == existing().memberIds.size() - 1
             && incoming().playerCount == existing().playerCount - 1
@@ -230,21 +222,22 @@ service cloud.firestore {
         );
 
       match /players/{playerId} {
-        allow get, list: if isRoomMember(roomCode);
+        allow get, list: if roomExists(roomCode);
 
-        allow create: if isSignedIn()
-          && isValidRoomCode(roomCode)
+        allow create: if isValidRoomCode(roomCode)
           && isValidId(playerId)
-          && playerId == request.auth.uid
           && isValidRoomPlayer(incoming(), roomCode, playerId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && (isRoomMember(roomCode) || isRoomMemberAfter(roomCode));
+          && (
+            (roomExists(roomCode) && playerId in roomMemberIds(roomCode))
+            || (roomExistsAfter(roomCode) && playerId in roomMemberIdsAfter(roomCode))
+          );
 
-        allow update: if isRoomMember(roomCode)
+        allow update: if roomExists(roomCode)
           && isValidId(playerId)
-          && playerId == request.auth.uid
           && isValidRoomPlayer(incoming(), roomCode, playerId)
+          && playerId in roomMemberIds(roomCode)
           && incoming().playerId == existing().playerId
           && incoming().roomCode == existing().roomCode
           && incoming().seatIndex == existing().seatIndex
@@ -258,18 +251,19 @@ service cloud.firestore {
       }
 
       match /settlements/{settlementId} {
-        allow get, list: if isRoomMember(roomCode);
+        allow get, list: if roomExists(roomCode);
 
-        allow create: if isSignedIn()
-          && isValidRoomCode(roomCode)
+        allow create: if isValidRoomCode(roomCode)
           && isValidId(settlementId)
           && isValidRoomSettlement(incoming(), roomCode, settlementId)
-          && incoming().ownerPlayerId == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && (isRoomMember(roomCode) || isRoomMemberAfter(roomCode));
+          && (
+            (roomExists(roomCode) && incoming().ownerPlayerId in roomMemberIds(roomCode))
+            || (roomExistsAfter(roomCode) && incoming().ownerPlayerId in roomMemberIdsAfter(roomCode))
+          );
 
-        allow update: if isRoomMember(roomCode)
+        allow update: if roomExists(roomCode)
           && isValidId(settlementId)
           && isValidRoomSettlement(incoming(), roomCode, settlementId)
           && incoming().id == existing().id
@@ -279,8 +273,7 @@ service cloud.firestore {
           && (
             // Owner actions: build, upgrade, repair, expand border, governor, train/dispatch
             (
-              existing().ownerPlayerId == request.auth.uid
-              && incoming().ownerPlayerId == existing().ownerPlayerId
+              incoming().ownerPlayerId == existing().ownerPlayerId
               && (
                 incoming().diff(existing()).affectedKeys().hasOnly(['buildings', 'castleLevel', 'territoryRadius', 'defenseRating', 'updatedAt'])
                 || incoming().diff(existing()).affectedKeys().hasOnly(['governor', 'defenseRating', 'updatedAt'])
@@ -289,33 +282,28 @@ service cloud.firestore {
             )
             // Attacker conquest or siege damage on opponent castle
             || (
-              existing().ownerPlayerId != request.auth.uid
-              && (
-                (
-                  incoming().diff(existing()).affectedKeys().hasOnly(['ownerPlayerId', 'kingdomName', 'bannerColor', 'buildings', 'garrison', 'defenseRating', 'updatedAt'])
-                  && incoming().ownerPlayerId == request.auth.uid
-                )
-                || incoming().diff(existing()).affectedKeys().hasOnly(['buildings', 'defenseRating', 'updatedAt'])
-              )
+              incoming().ownerPlayerId != existing().ownerPlayerId
+              && incoming().ownerPlayerId in roomMemberIds(roomCode)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['ownerPlayerId', 'kingdomName', 'bannerColor', 'buildings', 'garrison', 'defenseRating', 'updatedAt'])
             )
+            || incoming().diff(existing()).affectedKeys().hasOnly(['buildings', 'defenseRating', 'updatedAt'])
           );
       }
 
       match /villages/{villageId} {
-        allow get, list: if isRoomMember(roomCode);
+        allow get, list: if roomExists(roomCode);
 
-        allow create: if isSignedIn()
-          && isValidRoomCode(roomCode)
+        allow create: if isValidRoomCode(roomCode)
           && isValidId(villageId)
           && isValidRoomVillage(incoming(), roomCode, villageId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && (
-            (isRoomMember(roomCode) && incoming().ownerPlayerId == request.auth.uid)
-            || (isRoomMemberAfter(roomCode) && incoming().ownerPlayerId == '')
+            (roomExists(roomCode) && incoming().ownerPlayerId in roomMemberIds(roomCode))
+            || (roomExistsAfter(roomCode) && incoming().ownerPlayerId == '')
           );
 
-        allow update: if isRoomMember(roomCode)
+        allow update: if roomExists(roomCode)
           && isValidId(villageId)
           && isValidRoomVillage(incoming(), roomCode, villageId)
           && incoming().id == existing().id
@@ -326,12 +314,14 @@ service cloud.firestore {
             // Action: Claim neutral village
             (
               existing().ownerPlayerId == ''
-              && incoming().ownerPlayerId == request.auth.uid
+              && incoming().ownerPlayerId != ''
+              && incoming().ownerPlayerId in roomMemberIds(roomCode)
               && incoming().diff(existing()).affectedKeys().hasOnly(['ownerPlayerId', 'updatedAt'])
             )
             // Action: Convert owned village to castle
             || (
-              existing().ownerPlayerId == request.auth.uid
+              existing().ownerPlayerId != ''
+              && incoming().ownerPlayerId == existing().ownerPlayerId
               && existing().convertedToCastle == false
               && incoming().convertedToCastle == true
               && incoming().diff(existing()).affectedKeys().hasOnly(['convertedToCastle', 'updatedAt'])
@@ -340,19 +330,18 @@ service cloud.firestore {
       }
 
       match /armies/{armyId} {
-        allow get, list: if isRoomMember(roomCode);
+        allow get, list: if roomExists(roomCode);
 
-        allow create: if isRoomMember(roomCode)
+        allow create: if roomExists(roomCode)
           && isValidId(armyId)
           && isValidRoomArmy(incoming(), roomCode, armyId)
-          && incoming().ownerPlayerId == request.auth.uid
+          && incoming().ownerPlayerId in roomMemberIds(roomCode)
           && incoming().status == 'marching'
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if isRoomMember(roomCode)
+        allow update: if roomExists(roomCode)
           && isValidId(armyId)
-          && existing().ownerPlayerId == request.auth.uid
           && existing().status != 'completed'
           && isValidRoomArmy(incoming(), roomCode, armyId)
           && incoming().id == existing().id

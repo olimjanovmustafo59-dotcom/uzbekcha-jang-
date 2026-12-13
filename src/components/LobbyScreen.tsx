@@ -24,7 +24,6 @@ interface LobbyScreenProps {
   initialRoomCode?: string;
   telegramName?: string;
   isTelegramMiniApp?: boolean;
-  anonAuthDisabled?: boolean;
   roomState: RoomPublicState | null;
   myPlayerId: string | null;
   connecting: boolean;
@@ -45,7 +44,6 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   initialRoomCode = '',
   telegramName = '',
   isTelegramMiniApp = false,
-  anonAuthDisabled = false,
   roomState,
   myPlayerId,
   connecting,
@@ -306,16 +304,8 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
                   </span>
                 </div>
                 <p className="text-xs text-[#bfb6a2] leading-relaxed">
-                  Ro‘yxatdan o‘tmasdan darhol xona oching yoki do‘stingizning 5 harfli kodini kiriting. Telegram Mini App va brauzerda birdek ishlaydi!
+                  Ro‘yxatdan o‘tmasdan darhol xona oching yoki do‘stingizning 5 harfli kodini kiriting. Telegram Mini App va Vercel brauzerida faqat kod bilan ishlaydi!
                 </p>
-
-                {anonAuthDisabled && (
-                  <div className="rounded-lg bg-[#3b2912] border border-[#d49635]/60 p-3 text-[11px] text-[#fbe6c2] leading-relaxed">
-                    <strong>Sozlash eslatmasi:</strong> Google akkountsiz kirish ishlashi uchun Firebase Console →{' '}
-                    <strong>Authentication → Sign-in method</strong> bo‘limida{' '}
-                    <strong>Anonymous</strong> usulini yoqing.
-                  </div>
-                )}
 
                 <div className="flex flex-col gap-1.5 mt-1">
                   <label className="text-[11px] text-[#aea594]">Sarkarda ismingiz</label>

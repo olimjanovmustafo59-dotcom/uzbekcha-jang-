@@ -1,9 +1,4 @@
 import {
-  onAuthStateChanged,
-  signInAnonymously,
-  type Unsubscribe,
-} from 'firebase/auth';
-import {
   collection,
   doc,
   getDoc,
@@ -14,9 +9,9 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import {
-  auth,
   db,
   handleFirestoreError,
   OperationType,
@@ -78,6 +73,7 @@ import type {
 
 export const PUBLIC_VERCEL_URL = 'https://uzbekcha-jang.vercel.app';
 const SESSION_ROOM_KEY = 'buyuk_saltanat_mp_room_v2';
+const DEVICE_PLAYER_ID_KEY = 'buyuk_saltanat_mp_uid_v1';
 
 interface SeatSpec {
   id: string;
@@ -352,16 +348,12 @@ class MultiplayerClient {
   private listeners = new Set<Listener>();
   private unsubscribers: Unsubscribe[] = [];
   private tickTimer: number | null = null;
-  private authUnsub: Unsubscribe | null = null;
 
-  public authReady = false;
-  public authUser: MultiplayerAuthUser | null = null;
   public telegramContext: TelegramContextInfo = {
     isMiniApp: false,
     displayName: '',
     startRoomCode: '',
   };
-  public anonAuthDisabled = false;
   public connected = true;
   public connecting = false;
   public roomState: RoomPublicState | null = null;
@@ -376,40 +368,45 @@ class MultiplayerClient {
   private villageDocs: RoomVillageDoc[] = [];
   private armyDocs: RoomArmyDoc[] = [];
   private lastKnownArrivedIds = new Set<string>();
-  private autoReconnectTried = false;
-  private anonSignInPromise: Promise<boolean> | null = null;
 
   constructor() {
     if (typeof window !== 'undefined') {
       this.telegramContext = initTelegramMiniApp();
-      this.authUnsub = onAuthStateChanged(auth, (user) => {
-        this.authReady = true;
-        if (user) {
-          this.anonAuthDisabled = false;
-          this.authUser = {
-            uid: user.uid,
-            displayName: this.telegramContext.displayName || 'Amir',
-          };
-          this.playerId = user.uid;
-          if (!this.autoReconnectTried) {
-            this.autoReconnectTried = true;
-            const savedRoom = this.getSavedRoomCode();
-            if (savedRoom && !this.roomDoc) {
-              this.tryAutoResumeRoom(savedRoom).catch(() => {});
-            }
-          }
-        } else {
-          this.authUser = null;
-          this.playerId = null;
-          this.detachRoomListeners();
-          this.roomDoc = null;
-          this.roomState = null;
-          this.activeBattle = null;
-          void this.ensureAnonymousAuth(false);
-        }
-        this.emit();
-      });
+      this.playerId = this.getOrCreatePlayerId();
+      const savedRoom = this.getSavedRoomCode();
+      if (savedRoom) {
+        this.tryAutoResumeRoom(savedRoom).catch(() => {});
+      }
     }
+  }
+
+  private getOrCreatePlayerId(): string {
+    try {
+      const existing = localStorage.getItem(DEVICE_PLAYER_ID_KEY);
+      if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) {
+        return existing;
+      }
+    } catch {
+      // ignore storage read error
+    }
+    const rand =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '').slice(0, 20)
+        : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const nextId = `p_${rand}`;
+    try {
+      localStorage.setItem(DEVICE_PLAYER_ID_KEY, nextId);
+    } catch {
+      // ignore storage write error
+    }
+    return nextId;
+  }
+
+  private getActiveUid(): string {
+    if (!this.playerId) {
+      this.playerId = this.getOrCreatePlayerId();
+    }
+    return this.playerId;
   }
 
   subscribe(fn: Listener): () => void {
@@ -447,8 +444,7 @@ class MultiplayerClient {
   }
 
   private async tryAutoResumeRoom(roomCode: string): Promise<void> {
-    const uid = auth.currentUser?.uid;
-    if (!uid) return;
+    const uid = this.getActiveUid();
     try {
       const snap = await getDoc(doc(db, 'rooms', roomCode));
       if (!snap.exists()) {
@@ -464,39 +460,6 @@ class MultiplayerClient {
     } catch {
       this.clearSavedRoomCode();
     }
-  }
-
-  async ensureAnonymousAuth(showError = true): Promise<boolean> {
-    if (auth.currentUser) return true;
-    if (this.anonSignInPromise) return this.anonSignInPromise;
-
-    this.anonSignInPromise = (async () => {
-      try {
-        await signInAnonymously(auth);
-        this.anonAuthDisabled = false;
-        return Boolean(auth.currentUser);
-      } catch (err: unknown) {
-        const code = (err as { code?: string })?.code || '';
-        if (
-          code === 'auth/operation-not-allowed' ||
-          code === 'auth/admin-restricted-operation'
-        ) {
-          this.anonAuthDisabled = true;
-          if (showError) {
-            this.lastError =
-              "Firebase Console -> Authentication -> Sign-in method bo'limida Anonymous (Anonim) kirishni yoqing!";
-          }
-        } else if (showError) {
-          this.lastError = "Onlayn serverga ulanib bo'lmadi. Qayta urinib ko'ring.";
-        }
-        this.emit();
-        return false;
-      } finally {
-        this.anonSignInPromise = null;
-      }
-    })();
-
-    return this.anonSignInPromise;
   }
 
   private detachRoomListeners() {
@@ -676,7 +639,7 @@ class MultiplayerClient {
   }
 
   private rebuildRoomState() {
-    const uid = auth.currentUser?.uid;
+    const uid = this.playerId;
     if (!uid || !this.roomDoc) {
       this.roomState = null;
       return;
@@ -850,13 +813,7 @@ class MultiplayerClient {
   }
 
   async createRoom(rawName: string): Promise<void> {
-    const ok = await this.ensureAnonymousAuth(true);
-    const user = auth.currentUser;
-    if (!ok || !user) {
-      this.emit();
-      return;
-    }
-
+    const uid = this.getActiveUid();
     this.connecting = true;
     this.lastError = null;
     this.emit();
@@ -883,23 +840,23 @@ class MultiplayerClient {
 
       const playerName = cleanPlayerName(rawName);
       const seat = MULTIPLAYER_SEATS[0];
-      const settlement = this.buildInitialSeatSettlement(roomCode, user.uid, playerName, seat);
+      const settlement = this.buildInitialSeatSettlement(roomCode, uid, playerName, seat);
       const nowMs = Date.now();
       const batch = writeBatch(db);
 
       const roomPayload: RoomDoc = {
         roomCode,
-        hostId: user.uid,
+        hostId: uid,
         started: false,
         playerCount: 1,
-        memberIds: [user.uid],
+        memberIds: [uid],
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
       batch.set(doc(db, 'rooms', roomCode), roomPayload);
 
       const playerPayload: RoomPlayerDoc = {
-        playerId: user.uid,
+        playerId: uid,
         roomCode,
         name: playerName,
         bannerColor: seat.bannerColor,
@@ -913,7 +870,7 @@ class MultiplayerClient {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
-      batch.set(doc(db, 'rooms', roomCode, 'players', user.uid), playerPayload);
+      batch.set(doc(db, 'rooms', roomCode, 'players', uid), playerPayload);
 
       batch.set(doc(db, 'rooms', roomCode, 'settlements', settlement.id), {
         ...settlement,
@@ -954,13 +911,7 @@ class MultiplayerClient {
   }
 
   async joinRoom(rawCode: string, rawName: string): Promise<void> {
-    const ok = await this.ensureAnonymousAuth(true);
-    const user = auth.currentUser;
-    if (!ok || !user) {
-      this.emit();
-      return;
-    }
-
+    const uid = this.getActiveUid();
     const roomCode = rawCode.trim().toUpperCase();
     if (!/^[A-Z0-9]{5}$/.test(roomCode)) {
       this.lastError = 'Xona kodi 5 ta katta harf yoki raqamdan iborat bo‘lishi kerak.';
@@ -986,7 +937,7 @@ class MultiplayerClient {
       }
 
       const roomData = roomSnap.data() as RoomDoc;
-      if (roomData.memberIds.includes(user.uid)) {
+      if (roomData.memberIds.includes(uid)) {
         this.attachRoomListeners(roomCode);
         return;
       }
@@ -999,18 +950,18 @@ class MultiplayerClient {
       const seatIndex = Math.min(5, Math.max(0, roomData.memberIds.length));
       const seat = MULTIPLAYER_SEATS[seatIndex];
       const playerName = cleanPlayerName(rawName);
-      const settlement = this.buildInitialSeatSettlement(roomCode, user.uid, playerName, seat);
+      const settlement = this.buildInitialSeatSettlement(roomCode, uid, playerName, seat);
       const nowMs = Date.now();
 
       const batch = writeBatch(db);
       batch.update(doc(db, 'rooms', roomCode), {
-        memberIds: [...roomData.memberIds, user.uid],
+        memberIds: [...roomData.memberIds, uid],
         playerCount: roomData.memberIds.length + 1,
         updatedAt: serverTimestamp(),
       });
 
       const playerPayload: RoomPlayerDoc = {
-        playerId: user.uid,
+        playerId: uid,
         roomCode,
         name: playerName,
         bannerColor: seat.bannerColor,
@@ -1024,7 +975,7 @@ class MultiplayerClient {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
-      batch.set(doc(db, 'rooms', roomCode, 'players', user.uid), playerPayload);
+      batch.set(doc(db, 'rooms', roomCode, 'players', uid), playerPayload);
 
       batch.set(doc(db, 'rooms', roomCode, 'settlements', settlement.id), {
         ...settlement,
@@ -1046,7 +997,7 @@ class MultiplayerClient {
   }
 
   async setReady(ready: boolean): Promise<void> {
-    const uid = auth.currentUser?.uid;
+    const uid = this.playerId;
     const code = this.roomDoc?.roomCode;
     if (!uid || !code) return;
     const path = `rooms/${code}/players/${uid}`;
@@ -1061,7 +1012,7 @@ class MultiplayerClient {
   }
 
   async startGame(): Promise<void> {
-    const uid = auth.currentUser?.uid;
+    const uid = this.playerId;
     const room = this.roomDoc;
     if (!uid || !room || room.hostId !== uid || room.started) return;
 
@@ -1070,7 +1021,6 @@ class MultiplayerClient {
       started: true,
       updatedAt: serverTimestamp(),
     });
-    // Reset caller resource clock so idle wait time doesn't grant extra resources
     const me = this.playerDocs.find((p) => p.playerId === uid);
     if (me) {
       batch.update(doc(db, 'rooms', room.roomCode, 'players', uid), {
@@ -1087,7 +1037,7 @@ class MultiplayerClient {
   }
 
   async leaveRoom(): Promise<void> {
-    const uid = auth.currentUser?.uid;
+    const uid = this.playerId;
     const room = this.roomDoc;
     this.detachRoomListeners();
     this.clearSavedRoomCode();
@@ -1141,7 +1091,7 @@ class MultiplayerClient {
     popCap: number;
     population: number;
   } | null {
-    const uid = auth.currentUser?.uid;
+    const uid = this.playerId;
     if (!uid || !this.roomDoc) return null;
     const me = this.playerDocs.find((p) => p.playerId === uid);
     if (!me) return null;
@@ -1687,7 +1637,7 @@ class MultiplayerClient {
   }
 
   launchBattle(armyId: string): void {
-    const uid = auth.currentUser?.uid;
+    const uid = this.playerId;
     if (!uid) return;
     const army = this.armyDocs.find((a) => a.id === armyId);
     if (!army || army.ownerPlayerId !== uid) return;
