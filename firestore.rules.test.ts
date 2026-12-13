@@ -10,9 +10,9 @@ export const DIRTY_DOZEN_CASES = [
     expected: 'PERMISSION_DENIED',
   },
   {
-    name: '2. Unverified Email Spoof',
+    name: '2. Empty UID Auth Spoof',
     path: '/rooms/ABC12',
-    auth: { uid: 'u1', token: { email_verified: false } },
+    auth: { uid: '' },
     expected: 'PERMISSION_DENIED',
   },
   {

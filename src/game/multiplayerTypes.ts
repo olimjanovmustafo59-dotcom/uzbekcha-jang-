@@ -13,7 +13,6 @@ import type {
 export interface MultiplayerAuthUser {
   uid: string;
   displayName: string;
-  email: string;
 }
 
 export interface RoomPlayerSummary {

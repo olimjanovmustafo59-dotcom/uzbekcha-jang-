@@ -2,7 +2,7 @@
 
 ## 1. Data Invariants
 1. **Default Deny**: Every unmatched Firestore path is denied (`allow read, write: if false`).
-2. **Verified Identity**: Only authenticated users with verified email (`request.auth != null && request.auth.token.email_verified == true`) can create, read, or mutate room documents.
+2. **Authenticated Identity (Anonymous / Telegram Mini App Ready)**: Only authenticated Firebase Auth users (`request.auth != null && request.auth.uid.size() >= 1`) can create, read, or mutate room documents.
 3. **Host & Member Integrity**:
    - A `Room` cannot be created unless `hostId == request.auth.uid`, `memberIds == [request.auth.uid]`, `playerCount == 1`, `started == false`, and `roomCode` matches `^[A-Z0-9]{5}$`.
    - Subcollection documents (`/players`, `/settlements`, `/villages`, `/armies`) require the caller to be a current member of `/rooms/{roomCode}` (`request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomCode)).data.memberIds`).
@@ -14,7 +14,7 @@
 
 ## 2. Dirty Dozen Attack Payloads (Expected: PERMISSION_DENIED)
 1. **Unauthenticated Room Create**: `auth == null` creating `/rooms/ABC12`.
-2. **Unverified Email Spoof**: `auth.token.email_verified == false` writing `/rooms/ABC12`.
+2. **Empty/Malformed UID Spoof**: `auth.uid == ""` writing `/rooms/ABC12`.
 3. **Shadow Ghost Field Injection**: Creating `/rooms/ABC12` with extra field `isAdmin: true`.
 4. **UID Spoofing on Create**: Creating `/rooms/ABC12` with `hostId: "victim_uid"`.
 5. **ID Poisoning**: Creating `/rooms/invalid_1500_char_junk_id` violating `^[A-Z0-9]{5}$`.

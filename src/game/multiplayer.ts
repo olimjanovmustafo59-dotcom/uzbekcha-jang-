@@ -1,7 +1,6 @@
 import {
   onAuthStateChanged,
-  signInWithPopup,
-  signOut,
+  signInAnonymously,
   type Unsubscribe,
 } from 'firebase/auth';
 import {
@@ -19,10 +18,13 @@ import {
 import {
   auth,
   db,
-  googleProvider,
   handleFirestoreError,
   OperationType,
 } from '../firebase';
+import {
+  initTelegramMiniApp,
+  type TelegramContextInfo,
+} from './telegram';
 import {
   BUILDING_DEFS,
   INITIAL_RESOURCES,
@@ -354,6 +356,12 @@ class MultiplayerClient {
 
   public authReady = false;
   public authUser: MultiplayerAuthUser | null = null;
+  public telegramContext: TelegramContextInfo = {
+    isMiniApp: false,
+    displayName: '',
+    startRoomCode: '',
+  };
+  public anonAuthDisabled = false;
   public connected = true;
   public connecting = false;
   public roomState: RoomPublicState | null = null;
@@ -369,16 +377,18 @@ class MultiplayerClient {
   private armyDocs: RoomArmyDoc[] = [];
   private lastKnownArrivedIds = new Set<string>();
   private autoReconnectTried = false;
+  private anonSignInPromise: Promise<boolean> | null = null;
 
   constructor() {
     if (typeof window !== 'undefined') {
+      this.telegramContext = initTelegramMiniApp();
       this.authUnsub = onAuthStateChanged(auth, (user) => {
         this.authReady = true;
-        if (user && user.emailVerified) {
+        if (user) {
+          this.anonAuthDisabled = false;
           this.authUser = {
             uid: user.uid,
-            displayName: user.displayName || user.email?.split('@')[0] || 'Amir',
-            email: user.email || '',
+            displayName: this.telegramContext.displayName || 'Amir',
           };
           this.playerId = user.uid;
           if (!this.autoReconnectTried) {
@@ -395,6 +405,7 @@ class MultiplayerClient {
           this.roomDoc = null;
           this.roomState = null;
           this.activeBattle = null;
+          void this.ensureAnonymousAuth(false);
         }
         this.emit();
       });
@@ -455,43 +466,37 @@ class MultiplayerClient {
     }
   }
 
-  async signInWithGoogle(): Promise<void> {
-    this.connecting = true;
-    this.lastError = null;
-    this.emit();
-    try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      if (!cred.user.emailVerified) {
-        this.lastError = 'Google hisobingiz elektron pochtasi tasdiqlanmagan.';
-      }
-    } catch (err: unknown) {
-      const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        this.lastError = 'Kirish oynasi yopildi.';
-      } else if (code === 'auth/popup-blocked') {
-        this.lastError = 'Brauzer qalqib chiquvchi oynani blokladi. Iltimos ruxsat bering.';
-      } else if (code === 'auth/unauthorized-domain') {
-        this.lastError =
-          'Ushbu domen Firebase Authentication -> Authorized domains ro‘yxatiga qo‘shilishi kerak.';
-      } else {
-        this.lastError = 'Google orqali kirishda xatolik yuz berdi.';
-      }
-    } finally {
-      this.connecting = false;
-      this.emit();
-    }
-  }
+  async ensureAnonymousAuth(showError = true): Promise<boolean> {
+    if (auth.currentUser) return true;
+    if (this.anonSignInPromise) return this.anonSignInPromise;
 
-  async signOutUser(): Promise<void> {
-    await this.leaveRoom();
-    try {
-      await signOut(auth);
-    } catch {
-      // ignore
-    }
-    this.authUser = null;
-    this.playerId = null;
-    this.emit();
+    this.anonSignInPromise = (async () => {
+      try {
+        await signInAnonymously(auth);
+        this.anonAuthDisabled = false;
+        return Boolean(auth.currentUser);
+      } catch (err: unknown) {
+        const code = (err as { code?: string })?.code || '';
+        if (
+          code === 'auth/operation-not-allowed' ||
+          code === 'auth/admin-restricted-operation'
+        ) {
+          this.anonAuthDisabled = true;
+          if (showError) {
+            this.lastError =
+              "Firebase Console -> Authentication -> Sign-in method bo'limida Anonymous (Anonim) kirishni yoqing!";
+          }
+        } else if (showError) {
+          this.lastError = "Onlayn serverga ulanib bo'lmadi. Qayta urinib ko'ring.";
+        }
+        this.emit();
+        return false;
+      } finally {
+        this.anonSignInPromise = null;
+      }
+    })();
+
+    return this.anonSignInPromise;
   }
 
   private detachRoomListeners() {
@@ -845,9 +850,9 @@ class MultiplayerClient {
   }
 
   async createRoom(rawName: string): Promise<void> {
+    const ok = await this.ensureAnonymousAuth(true);
     const user = auth.currentUser;
-    if (!user || !user.emailVerified) {
-      this.lastError = 'Avval Google orqali tizimga kiring.';
+    if (!ok || !user) {
       this.emit();
       return;
     }
@@ -949,9 +954,9 @@ class MultiplayerClient {
   }
 
   async joinRoom(rawCode: string, rawName: string): Promise<void> {
+    const ok = await this.ensureAnonymousAuth(true);
     const user = auth.currentUser;
-    if (!user || !user.emailVerified) {
-      this.lastError = 'Avval Google orqali tizimga kiring.';
+    if (!ok || !user) {
       this.emit();
       return;
     }

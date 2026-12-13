@@ -111,14 +111,16 @@ function GameAppShell() {
     }
   });
 
-  // URL invite code (?room=XXXXX)
+  // URL invite code (?room=XXXXX) or Telegram Mini App startapp parameter
   const initialRoomCode = useMemo(() => {
     try {
       const params = new URLSearchParams(window.location.search);
-      return (params.get('room') || '').trim().toUpperCase();
+      const fromUrl = (params.get('room') || '').trim().toUpperCase();
+      if (fromUrl) return fromUrl;
     } catch {
-      return '';
+      // ignore
     }
+    return multiplayerClient.telegramContext.startRoomCode || '';
   }, []);
 
   const [hasSavedSolo, setHasSavedSolo] = useState<boolean>(() => {
@@ -465,19 +467,14 @@ function GameAppShell() {
     return (
       <LobbyScreen
         initialRoomCode={initialRoomCode}
-        authReady={multiplayerClient.authReady}
-        authUser={multiplayerClient.authUser}
+        telegramName={multiplayerClient.telegramContext.displayName}
+        isTelegramMiniApp={multiplayerClient.telegramContext.isMiniApp}
+        anonAuthDisabled={multiplayerClient.anonAuthDisabled}
         roomState={mpRoom}
         myPlayerId={multiplayerClient.playerId}
         connecting={multiplayerClient.connecting}
         error={multiplayerClient.lastError}
         hasSavedSolo={hasSavedSolo}
-        onGoogleSignIn={() => {
-          void multiplayerClient.signInWithGoogle();
-        }}
-        onGoogleSignOut={() => {
-          void multiplayerClient.signOutUser();
-        }}
         onCreateRoom={(name) => {
           void multiplayerClient.createRoom(name);
         }}
