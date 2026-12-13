@@ -1,0 +1,6 @@
+{
+  "name": "Buyuk Saltanat — 3D Strategiya",
+  "description": "Katta 3D dunyo xaritasida qasr qurish, yerlarni o'zlashtirish va real vaqtda qo'shinlar jangini boshqarish o'yini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
