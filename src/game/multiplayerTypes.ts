@@ -1,5 +1,6 @@
 import type {
   ArmyCounts,
+  DefensePlan,
   GovernorRole,
   MarchWaypoint,
   PlacedBuilding,
@@ -30,6 +31,9 @@ export interface RoomPublicState {
   roomCode: string;
   hostId: string;
   started: boolean;
+  winnerId: string;
+  winnerName: string;
+  eliminated: boolean;
   players: RoomPlayerSummary[];
   myPlayerId: string;
   myResources: ResourceBundle;
@@ -46,6 +50,8 @@ export interface RoomDoc {
   roomCode: string;
   hostId: string;
   started: boolean;
+  winnerId: string;
+  winnerName: string;
   playerCount: number;
   memberIds: string[];
   createdAt?: unknown;
@@ -82,6 +88,7 @@ export interface RoomSettlementDoc {
   worldZ: number;
   buildings: PlacedBuilding[];
   garrison: ArmyCounts;
+  defensePlan: DefensePlan;
   defenseRating: number;
   createdAt?: unknown;
   updatedAt?: unknown;

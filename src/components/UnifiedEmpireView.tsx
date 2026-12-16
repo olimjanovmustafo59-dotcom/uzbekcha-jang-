@@ -3,6 +3,11 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import {
   BUILDING_DEFS,
+  DEFAULT_DEFENSE_PLAN,
+  DEFENSE_POSTURE_DEFS,
+  DEFENSE_PRIORITY_DEFS,
+  DEFENSE_TRAP_DEFS,
+  DefenseTrapKey,
   GOVERNOR_DEFS,
   RESOURCE_LABELS,
   UNIT_DEFS,
@@ -19,6 +24,9 @@ import {
 import {
   ArmyCounts,
   BuildingType,
+  DefensePlan,
+  DefensePosture,
+  DefenseTargetPriority,
   GovernorRole,
   MapVillage,
   MarchingArmy,
@@ -54,15 +62,19 @@ import {
 import {
   ArrowUpCircle,
   Castle,
+  ChevronDown,
+  ChevronUp,
   Compass,
   Crown,
   Flag,
+  Flame,
   Hammer,
   Hand,
   Minus,
   Plus,
   RotateCw,
   Shield,
+  ShieldAlert,
   Swords,
   Wrench,
   X,
@@ -92,6 +104,11 @@ interface UnifiedEmpireViewProps {
   onRepairBuilding: (settlementId: string, buildingId: string) => string | undefined;
   onExpandTerritory: (settlementId: string) => string | undefined;
   onAssignGovernor: (settlementId: string, gov: GovernorRole) => void;
+  onUpdateDefensePlan: (
+    settlementId: string,
+    partial: Partial<Pick<DefensePlan, 'posture' | 'targetPriority'>>,
+  ) => void;
+  onActivateDefenseTrap: (settlementId: string, trapKey: DefenseTrapKey) => string | undefined;
   onClaimVillage: (villageId: string) => string | undefined;
   onClaimOpenLand: (worldX: number, worldZ: number) => string | undefined;
   onConvertVillageToCastle: (villageId: string) => string | undefined;
@@ -179,6 +196,8 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
   onRepairBuilding,
   onExpandTerritory,
   onAssignGovernor,
+  onUpdateDefensePlan,
+  onActivateDefenseTrap,
   onClaimVillage,
   onClaimOpenLand,
   onConvertVillageToCastle,
@@ -196,7 +215,9 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
   const [buildShopOpen, setBuildShopOpen] = useState(false);
   const [armyShopOpen, setArmyShopOpen] = useState(false);
   const [governOpen, setGovernOpen] = useState(false);
+  const [defenseOpen, setDefenseOpen] = useState(false);
   const [attackOpen, setAttackOpen] = useState(false);
+  const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(false);
   const [guideDismissed, setGuideDismissed] = useState(false);
   const [touchMode, setTouchMode] = useState<'pan' | 'rotate'>('pan');
 
@@ -1061,8 +1082,10 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
             ['archer', -0.8, 1.3],
             ['spearman', 0.8, 1.3],
           ];
+          const isEnemyArmy = a.owner === 'enemy';
+          const armyColor = isEnemyArmy ? '#b83b36' : '#c99432';
           for (const [uType, ox, oz] of unitSpecs) {
-            const ref = buildSoldierModel(uType, '#c99432', mats, 0.88);
+            const ref = buildSoldierModel(uType, armyColor, mats, 0.88);
             ref.root.position.set(ox, 0, oz);
             grp.add(ref.root);
             soldiers.push(ref);
@@ -1078,7 +1101,7 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
           );
           const lineGeo = new THREE.BufferGeometry().setFromPoints(routePts);
           const lineMat = new THREE.LineBasicMaterial({
-            color: 0xf4c45d,
+            color: isEnemyArmy ? 0xe0524c : 0xf4c45d,
             transparent: true,
             opacity: 0.9,
           });
@@ -1648,9 +1671,11 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
               style={{ display: 'none' }}
               className={`pointer-events-auto items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-semibold shadow-lg border whitespace-nowrap transition-colors ${
                 isPlayer
-                  ? isSel
-                    ? 'bg-[#2a2112]/95 border-[#f2c464] text-[#fce7b2]'
-                    : 'bg-[#141922]/90 border-[#b49256]/60 text-[#f3ede0] hover:border-[#f2c464]'
+                  ? s.underSiege
+                    ? 'bg-[#451515]/95 border-[#ff6b5f] text-[#ffe1dd]'
+                    : isSel
+                      ? 'bg-[#2a2112]/95 border-[#f2c464] text-[#fce7b2]'
+                      : 'bg-[#141922]/90 border-[#b49256]/60 text-[#f3ede0] hover:border-[#f2c464]'
                   : isSel
                     ? 'bg-[#361618]/95 border-[#eb7b6e] text-[#ffd7d2]'
                     : 'bg-[#141922]/90 border-[#a9423c]/60 text-[#f2dad6] hover:border-[#eb7b6e]'
@@ -1662,7 +1687,12 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
               />
               <span>{s.name.split(' ')[0]}</span>
               <span className="text-[10px] opacity-80 font-mono-num">
-                Lv.{s.castleLevel} · {isPlayer ? 'Sizniki' : `${totalSoldiers(s.garrison)} askar`}
+                Lv.{s.castleLevel} ·{' '}
+                {isPlayer
+                  ? s.underSiege
+                    ? 'Qamalda!'
+                    : 'Sizniki'
+                  : `${totalSoldiers(s.garrison)} askar`}
               </span>
             </button>
           );
@@ -1698,26 +1728,35 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
           );
         })}
 
-        {armies.map((a) => (
-          <button
-            key={`albl_${a.id}`}
-            ref={(el) => {
-              armyLabelRefs.current[a.id] = el;
-            }}
-            onClick={() => sceneSyncRef.current?.focusCameraOn(a.worldX, a.worldZ, false)}
-            style={{ display: 'none' }}
-            className="pointer-events-auto items-center gap-1 px-2 py-0.5 rounded bg-[#2c2210]/95 border border-[#f2c464] text-[10px] font-bold text-[#ffe9b3] shadow-lg whitespace-nowrap"
-          >
-            <Swords className="w-3 h-3" />
-            <span>{totalSoldiers(a.units)} askar</span>
-            <span>· {a.status === 'arrived' ? 'Tayyor!' : "Yo'lda"}</span>
-          </button>
-        ))}
+        {armies.map((a) => {
+          const isEnemy = a.owner === 'enemy';
+          return (
+            <button
+              key={`albl_${a.id}`}
+              ref={(el) => {
+                armyLabelRefs.current[a.id] = el;
+              }}
+              onClick={() => sceneSyncRef.current?.focusCameraOn(a.worldX, a.worldZ, false)}
+              style={{ display: 'none' }}
+              className={`pointer-events-auto items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold shadow-lg whitespace-nowrap border ${
+                isEnemy
+                  ? 'bg-[#4b1414]/95 border-[#eb5a4f] text-[#ffd7d2]'
+                  : 'bg-[#2c2210]/95 border-[#f2c464] text-[#ffe9b3]'
+              }`}
+            >
+              {isEnemy ? <ShieldAlert className="w-3 h-3" /> : <Swords className="w-3 h-3" />}
+              <span>{isEnemy ? `Hujum! ${totalSoldiers(a.units)}` : `${totalSoldiers(a.units)} askar`}</span>
+              <span>
+                · {isEnemy ? (a.status === 'arrived' ? 'Darvozada!' : "Yo'lda") : a.status === 'arrived' ? 'Tayyor!' : "Yo'lda"}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
-      {/* Contextual Next-Step Helper (Top-Center) */}
+      {/* Contextual Next-Step Helper (Desktop Top-Center) */}
       {!buildModeType && !guideDismissed && (
-        <div className="hidden lg:flex absolute top-16 left-1/2 -translate-x-1/2 z-20 items-center gap-2.5 bg-[#12161d]/92 border border-[#b49256]/45 rounded-lg px-3.5 py-1.5 shadow-xl pointer-events-auto max-w-[440px]">
+        <div className="hidden [@media(min-width:1024px)_and_(min-height:561px)]:flex absolute top-16 left-1/2 -translate-x-1/2 z-20 items-center gap-2.5 bg-[#12161d]/92 border border-[#b49256]/45 rounded-lg px-3.5 py-1.5 shadow-xl pointer-events-auto max-w-[440px]">
           <Compass className="w-3.5 h-3.5 text-[#d4a44a] shrink-0" />
           <span className="text-[11px] text-[#e6decb] leading-snug">{nextStepHint}</span>
           <button
@@ -1730,8 +1769,8 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
         </div>
       )}
 
-      {/* Top-Left: Active Castle Summary & Active Marching Armies */}
-      <div className="absolute top-16 left-4 z-20 w-76 flex flex-col gap-2 pointer-events-auto">
+      {/* Top-Left: Active Castle Summary & Active/Incoming Armies */}
+      <div className="absolute top-2 left-2 [@media(min-width:1024px)_and_(min-height:561px)]:top-16 [@media(min-width:1024px)_and_(min-height:561px)]:left-4 z-20 w-56 sm:w-72 [@media(min-width:1024px)_and_(min-height:561px)]:w-76 max-h-[calc(100dvh-100px)] overflow-y-auto flex flex-col gap-1.5 sm:gap-2 pointer-events-auto pr-0.5">
         {activeOwnedSettlement && activeStats && (() => {
           const keepBuilding = activeOwnedSettlement.buildings.find((b) => b.type === 'keep');
           const canUpgradeKeep = Boolean(
@@ -1739,11 +1778,21 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
           );
           const maxTerrForLevel = 19 + (activeOwnedSettlement.castleLevel - 1) * 7 + 6;
           return (
-            <div className="bg-[#12161d]/92 border border-[#b49256]/35 rounded-lg p-3 shadow-xl">
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-[10px] uppercase tracking-wider text-[#c9a55c] font-semibold">
-                    Faol Qasringiz · Daraja {activeOwnedSettlement.castleLevel}/{BUILDING_DEFS.keep.maxLevel}
+            <div
+              className={`bg-[#12161d]/92 border rounded-lg p-2 sm:p-3 shadow-xl ${
+                activeOwnedSettlement.underSiege
+                  ? 'border-[#e0524c]/85'
+                  : 'border-[#b49256]/35'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[9px] sm:text-[10px] uppercase tracking-wider text-[#c9a55c] font-semibold truncate">
+                    {activeOwnedSettlement.underSiege ? (
+                      <span className="text-[#ff8a80]">Qamalda · Lv.{activeOwnedSettlement.castleLevel}</span>
+                    ) : (
+                      <span>Qasr · Lv.{activeOwnedSettlement.castleLevel}/{BUILDING_DEFS.keep.maxLevel}</span>
+                    )}
                   </div>
                   <select
                     value={activeOwnedSettlement.id}
@@ -1753,7 +1802,7 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
                       const tgt = ownedSettlements.find((s) => s.id === id);
                       if (tgt) sceneSyncRef.current?.focusCameraOn(tgt.worldX, tgt.worldZ, true);
                     }}
-                    className="bg-transparent font-display text-sm font-bold text-[#f3ede0] focus:outline-none cursor-pointer truncate max-w-full"
+                    className="bg-transparent font-display text-xs sm:text-sm font-bold text-[#f3ede0] focus:outline-none cursor-pointer truncate max-w-full"
                   >
                     {ownedSettlements.map((s) => (
                       <option key={s.id} value={s.id} className="bg-[#141820] text-[#f3ede0]">
@@ -1762,122 +1811,209 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
                     ))}
                   </select>
                 </div>
-                <button
-                  onClick={() =>
-                    sceneSyncRef.current?.focusCameraOn(
-                      activeOwnedSettlement.worldX,
-                      activeOwnedSettlement.worldZ,
-                      true,
-                    )
-                  }
-                  className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#b48332] hover:bg-[#c8943d] text-[11px] font-bold text-[#111317]"
-                >
-                  <Castle className="w-3.5 h-3.5" />
-                  Qasrim
-                </button>
-              </div>
-
-              <div className="mt-2 pt-2 border-t border-white/10 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[#cfc7b4] font-mono-num">
-                <span>Mudofaa: {activeStats.defenseRating}</span>
-                <span>Garnizon: {totalSoldiers(activeOwnedSettlement.garrison)}</span>
-                <span>Chegara: {activeOwnedSettlement.territoryRadius}m</span>
-                <span>Aholi: {population}/{populationCap}</span>
-              </div>
-
-              <div className="mt-2 grid grid-cols-2 gap-1.5">
-                {keepBuilding && (
+                <div className="flex items-center gap-1 shrink-0">
                   <button
-                    disabled={!canUpgradeKeep}
                     onClick={() =>
-                      showToast(
-                        onUpgradeBuilding(activeOwnedSettlement.id, keepBuilding.id),
+                      sceneSyncRef.current?.focusCameraOn(
+                        activeOwnedSettlement.worldX,
+                        activeOwnedSettlement.worldZ,
+                        true,
                       )
                     }
-                    title={
-                      canUpgradeKeep
-                        ? formatCostUz(getUpgradeCost(keepBuilding))
-                        : 'Maksimal qasr darajasi'
-                    }
-                    className="flex items-center justify-center gap-1 px-2 py-1.5 rounded bg-[#2a3342] hover:bg-[#364357] disabled:opacity-45 border border-[#b49256]/40 text-[10px] font-bold text-[#f3e6c8]"
+                    className="flex items-center gap-1 px-2 py-1 rounded bg-[#b48332] hover:bg-[#c8943d] text-[10px] sm:text-[11px] font-bold text-[#111317]"
                   >
-                    <ArrowUpCircle className="w-3 h-3 text-[#e0b259] shrink-0" />
-                    <span className="truncate">
-                      {canUpgradeKeep ? 'Qasrni Kattalashtir (+6m)' : 'Maks Qasr'}
-                    </span>
+                    <Castle className="w-3 h-3" />
+                    <span>Qasrim</span>
                   </button>
-                )}
-                <button
-                  onClick={() =>
-                    showToast(onExpandTerritory(activeOwnedSettlement.id))
-                  }
-                  title={`Chegarani kengaytirish (maks ${maxTerrForLevel}m)`}
-                  className="flex items-center justify-center gap-1 px-2 py-1.5 rounded bg-[#272217] hover:bg-[#38301f] border border-[#b49256]/40 text-[10px] font-bold text-[#e8c67a]"
-                >
-                  <span>Chegara +4m</span>
-                </button>
+                  <button
+                    onClick={() => setLeftPanelCollapsed((c) => !c)}
+                    title={leftPanelCollapsed ? 'Ochish' : "Yig'ish"}
+                    className="p-1 rounded bg-[#1d2430] hover:bg-[#2a3342] border border-white/10 text-[#cfc7b4]"
+                  >
+                    {leftPanelCollapsed ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
               </div>
+
+              {!leftPanelCollapsed && (
+                <>
+                  <div className="mt-1.5 pt-1.5 border-t border-white/10 flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] sm:text-[11px] text-[#cfc7b4] font-mono-num">
+                    <span>Mudofaa: {activeStats.defenseRating}</span>
+                    <span>Garnizon: {totalSoldiers(activeOwnedSettlement.garrison)}</span>
+                    <span>Chegara: {activeOwnedSettlement.territoryRadius}m</span>
+                    <span>Aholi: {population}/{populationCap}</span>
+                  </div>
+
+                  <div className="mt-1.5 grid grid-cols-2 gap-1">
+                    {keepBuilding && (
+                      <button
+                        disabled={!canUpgradeKeep}
+                        onClick={() =>
+                          showToast(
+                            onUpgradeBuilding(activeOwnedSettlement.id, keepBuilding.id),
+                          )
+                        }
+                        title={
+                          canUpgradeKeep
+                            ? formatCostUz(getUpgradeCost(keepBuilding))
+                            : 'Maksimal qasr darajasi'
+                        }
+                        className="flex items-center justify-center gap-1 px-1.5 py-1 rounded bg-[#2a3342] hover:bg-[#364357] disabled:opacity-45 border border-[#b49256]/40 text-[9px] sm:text-[10px] font-bold text-[#f3e6c8]"
+                      >
+                        <ArrowUpCircle className="w-3 h-3 text-[#e0b259] shrink-0" />
+                        <span className="truncate">
+                          {canUpgradeKeep ? 'Qasrni +1 (+6m)' : 'Maks Qasr'}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      onClick={() =>
+                        showToast(onExpandTerritory(activeOwnedSettlement.id))
+                      }
+                      title={`Chegarani kengaytirish (maks ${maxTerrForLevel}m)`}
+                      className="flex items-center justify-center gap-1 px-1.5 py-1 rounded bg-[#272217] hover:bg-[#38301f] border border-[#b49256]/40 text-[9px] sm:text-[10px] font-bold text-[#e8c67a]"
+                    >
+                      <span>Chegara +4m</span>
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           );
         })()}
 
-        {/* Active Marching Armies */}
-        {armies.map((army) => {
-          const target = settlements.find((s) => s.id === army.targetSettlementId);
-          const arrived = army.status === 'arrived';
-          return (
-            <div
-              key={army.id}
-              className="bg-[#12161d]/95 border border-[#d4a44a]/45 rounded-lg p-3 shadow-xl"
-            >
-              <div className="flex items-center justify-between">
-                <span className="font-display text-xs font-bold text-[#f3ede0]">
-                  {army.name}
-                </span>
-                <span className="text-[11px] font-mono-num text-[#d4a44a]">
-                  {army.isScout ? 'Razvedka' : `${totalSoldiers(army.units)} Askar`}
-                </span>
-              </div>
-              <div className="mt-1 text-[11px] text-[#b8b0a0]">
-                Nishon: {army.isScout ? "Noma'lum hudud" : target?.name} ·{' '}
-                {arrived
-                  ? 'Qamalga tayyor!'
-                  : `Yo'lda (${Math.round(army.remainingDistance)} ch · ${TERRAIN_UZ[army.currentTerrain] || army.currentTerrain})`}
-              </div>
-              <div className="mt-2 w-full h-1.5 bg-[#232934] rounded overflow-hidden">
+        {/* Incoming Enemy Raids (Mudofaa!) + Player Marching Armies */}
+        {[...armies]
+          .sort((a, b) => (a.owner === 'enemy' && b.owner !== 'enemy' ? -1 : a.owner !== 'enemy' && b.owner === 'enemy' ? 1 : 0))
+          .map((army) => {
+            const target = settlements.find((s) => s.id === army.targetSettlementId);
+            const arrived = army.status === 'arrived';
+            const isEnemyRaid = army.owner === 'enemy';
+            const isPlayerTarget = target?.owner === 'player';
+
+            if (isEnemyRaid && isPlayerTarget) {
+              return (
                 <div
-                  className="h-full bg-[#d4a44a] transition-all"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      Math.round(
-                        (1 - army.remainingDistance / Math.max(1, army.totalDistance)) * 100,
-                      ),
-                    )}%`,
-                  }}
-                />
-              </div>
-              {arrived && !army.isScout && (
-                <button
-                  onClick={() => onLaunchBattle(army.id)}
-                  className="mt-2.5 w-full flex items-center justify-center gap-1.5 py-2 rounded bg-[#9e3326] hover:bg-[#ba3c2d] text-xs font-bold text-white"
+                  key={army.id}
+                  className="bg-[#2c1214]/95 border border-[#e0524c] rounded-lg p-2.5 shadow-xl"
                 >
-                  <Swords className="w-3.5 h-3.5" />
-                  Jangga Kirish (3D Qamal)
-                </button>
-              )}
-            </div>
-          );
-        })}
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="flex items-center gap-1 font-display text-[11px] sm:text-xs font-bold text-[#ffd6d2] truncate">
+                      <ShieldAlert className="w-3.5 h-3.5 text-[#ff7369] shrink-0" />
+                      {army.name}
+                    </span>
+                    <span className="text-[10px] font-mono-num text-[#ff9c94] shrink-0">
+                      {totalSoldiers(army.units)} Askar
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-[#f2bdb8]">
+                    Nishon: <strong>{target?.name}</strong> ·{' '}
+                    {arrived
+                      ? 'Darvozaga yetib keldi!'
+                      : `Yaqinlashmoqda (${Math.round(army.remainingDistance)} ch)`}
+                  </div>
+                  <div className="mt-1.5 w-full h-1.5 bg-[#451d20] rounded overflow-hidden">
+                    <div
+                      className="h-full bg-[#e0524c] transition-all"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.round(
+                            (1 - army.remainingDistance / Math.max(1, army.totalDistance)) * 100,
+                          ),
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="mt-2 grid grid-cols-2 gap-1.5">
+                    <button
+                      onClick={() => {
+                        if (target) {
+                          onSelectSettlement(target.id);
+                          sceneSyncRef.current?.focusCameraOn(target.worldX, target.worldZ, true);
+                        }
+                        setDefenseOpen(true);
+                        setBuildShopOpen(false);
+                        setArmyShopOpen(false);
+                        setGovernOpen(false);
+                      }}
+                      className="flex items-center justify-center gap-1 py-1.5 px-2 rounded bg-[#3b2814] hover:bg-[#4e351a] border border-[#e0b259]/55 text-[10px] font-bold text-[#ffe3a8]"
+                    >
+                      <Shield className="w-3 h-3 shrink-0" />
+                      <span>Strategiya</span>
+                    </button>
+                    <button
+                      onClick={() => onLaunchBattle(army.id)}
+                      className="flex items-center justify-center gap-1 py-1.5 px-2 rounded bg-[#b8322a] hover:bg-[#d13a31] text-[10px] font-bold text-white"
+                    >
+                      <Swords className="w-3 h-3 shrink-0" />
+                      <span>{arrived ? 'Mudofaa (3D)' : 'Qarshi Jang'}</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            }
+
+            if (isEnemyRaid) return null;
+
+            return (
+              <div
+                key={army.id}
+                className="bg-[#12161d]/95 border border-[#d4a44a]/45 rounded-lg p-2.5 shadow-xl"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-display text-[11px] sm:text-xs font-bold text-[#f3ede0] truncate">
+                    {army.name}
+                  </span>
+                  <span className="text-[10px] sm:text-[11px] font-mono-num text-[#d4a44a] shrink-0">
+                    {army.isScout ? 'Razvedka' : `${totalSoldiers(army.units)} Askar`}
+                  </span>
+                </div>
+                <div className="mt-0.5 text-[10px] sm:text-[11px] text-[#b8b0a0]">
+                  Nishon: {army.isScout ? "Noma'lum hudud" : target?.name} ·{' '}
+                  {arrived
+                    ? 'Qamalga tayyor!'
+                    : `Yo'lda (${Math.round(army.remainingDistance)} ch)`}
+                </div>
+                <div className="mt-1.5 w-full h-1.5 bg-[#232934] rounded overflow-hidden">
+                  <div
+                    className="h-full bg-[#d4a44a] transition-all"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round(
+                          (1 - army.remainingDistance / Math.max(1, army.totalDistance)) * 100,
+                        ),
+                      )}%`,
+                    }}
+                  />
+                </div>
+                {arrived && !army.isScout && (
+                  <button
+                    onClick={() => onLaunchBattle(army.id)}
+                    className="mt-2 w-full flex items-center justify-center gap-1.5 py-1.5 rounded bg-[#9e3326] hover:bg-[#ba3c2d] text-[11px] font-bold text-white"
+                  >
+                    <Swords className="w-3.5 h-3.5" />
+                    Jangga Kirish (3D Qamal)
+                  </button>
+                )}
+              </div>
+            );
+          })}
 
         {/* Selected Building Inspector */}
         {selectedBuilding && (
-          <div className="bg-[#12161d]/95 border border-[#d4a44a]/50 rounded-lg p-3 shadow-xl">
+          <div className="bg-[#12161d]/95 border border-[#d4a44a]/50 rounded-lg p-2.5 shadow-xl">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h3 className="font-display text-sm font-bold text-[#f3ede0]">
+                <h3 className="font-display text-xs sm:text-sm font-bold text-[#f3ede0]">
                   {BUILDING_DEFS[selectedBuilding.building.type].name}
                 </h3>
-                <div className="text-[11px] text-[#b8b0a0] font-mono-num">
+                <div className="text-[10px] sm:text-[11px] text-[#b8b0a0] font-mono-num">
                   Daraja {selectedBuilding.building.level}/{BUILDING_DEFS[selectedBuilding.building.type].maxLevel} · Jon {selectedBuilding.building.hp}/{selectedBuilding.building.maxHp}
                 </div>
               </div>
@@ -1888,10 +2024,10 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="mt-1 text-xs text-[#c7bfae]">
+            <p className="mt-1 text-[11px] text-[#c7bfae]">
               {BUILDING_DEFS[selectedBuilding.building.type].description}
             </p>
-            <div className="mt-2.5 flex flex-col gap-1.5">
+            <div className="mt-2 flex flex-col gap-1.5">
               {(selectedBuilding.building.damaged || selectedBuilding.building.destroyed) && (
                 <button
                   onClick={() =>
@@ -1902,10 +2038,10 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
                       ),
                     )
                   }
-                  className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded bg-[#8a5522] hover:bg-[#a6672b] text-xs font-semibold text-white"
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[#8a5522] hover:bg-[#a6672b] text-[11px] font-semibold text-white"
                 >
-                  <span className="flex items-center gap-1.5">
-                    <Wrench className="w-3.5 h-3.5" /> Ta'mirlash
+                  <span className="flex items-center gap-1">
+                    <Wrench className="w-3 h-3" /> Ta'mirlash
                   </span>
                   <span className="text-[10px] font-mono-num">
                     {formatCostUz(getRepairCost(selectedBuilding.building))}
@@ -1923,11 +2059,11 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
                       ),
                     )
                   }
-                  className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded bg-[#273242] hover:bg-[#334157] border border-[#b49256]/40 text-xs font-semibold text-[#f3ede0]"
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[#273242] hover:bg-[#334157] border border-[#b49256]/40 text-[11px] font-semibold text-[#f3ede0]"
                 >
-                  <span className="flex items-center gap-1.5">
-                    <ArrowUpCircle className="w-3.5 h-3.5 text-[#d4a44a]" />
-                    Darajani Oshirish ({selectedBuilding.building.level + 1})
+                  <span className="flex items-center gap-1">
+                    <ArrowUpCircle className="w-3 h-3 text-[#d4a44a]" />
+                    Daraja +{selectedBuilding.building.level + 1}
                   </span>
                   <span className="text-[10px] text-[#d4a44a] font-mono-num">
                     {formatCostUz(getUpgradeCost(selectedBuilding.building))}
@@ -1941,13 +2077,13 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
 
       {/* Top-Right Inspector: Open Land OR Claimed/Neutral/Enemy Village OR Enemy Castle */}
       {selectedOpenLand && !selectedVillage && (
-        <div className="absolute top-16 right-4 z-20 w-80 bg-[#12161d]/95 border border-[#b49256]/55 rounded-lg p-3.5 shadow-2xl pointer-events-auto">
+        <div className="absolute top-11 [@media(min-width:1024px)_and_(min-height:561px)]:top-16 right-2 [@media(min-width:1024px)_and_(min-height:561px)]:right-4 z-20 w-60 sm:w-76 [@media(min-width:1024px)_and_(min-height:561px)]:w-80 max-h-[calc(100dvh-100px)] overflow-y-auto bg-[#12161d]/95 border border-[#b49256]/55 rounded-lg p-3 shadow-2xl pointer-events-auto">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <div className="text-[11px] uppercase tracking-wider font-semibold text-[#c9a55c]">
+              <div className="text-[10px] uppercase tracking-wider font-semibold text-[#c9a55c]">
                 Bo‘sh Yer · ({selectedOpenLand.x}, {selectedOpenLand.z})
               </div>
-              <h2 className="font-display text-base font-bold text-[#f3ede0]">
+              <h2 className="font-display text-sm sm:text-base font-bold text-[#f3ede0]">
                 {selectedOpenLand.terrainName}
               </h2>
             </div>
@@ -1958,8 +2094,8 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
               <X className="w-4 h-4" />
             </button>
           </div>
-          <p className="mt-1.5 text-xs text-[#c7bfae]">
-            Ushbu oddiy yerni o‘zlashtirib, yangi qishloq barpo eting. Doimiy daromad:{' '}
+          <p className="mt-1 text-[11px] sm:text-xs text-[#c7bfae]">
+            Ushbu yerni o‘zlashtirib, yangi qishloq barpo eting. Doimiy daromad:{' '}
             <strong className="text-[#e0b259]">{selectedOpenLand.bonusText}</strong>.
           </p>
           <button
@@ -1968,7 +2104,7 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
               if (err) showToast(err);
               else setSelectedOpenLand(null);
             }}
-            className="mt-3 w-full py-2 px-3 rounded bg-[#b48332] hover:bg-[#c8943d] text-xs font-bold text-[#111317]"
+            className="mt-2.5 w-full py-1.5 px-3 rounded bg-[#b48332] hover:bg-[#c8943d] text-[11px] sm:text-xs font-bold text-[#111317]"
           >
             Yerni O‘zlashtirish ({formatCostUz(OPEN_LAND_CLAIM_COST)})
           </button>
@@ -1976,17 +2112,17 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
       )}
 
       {selectedVillage && (
-        <div className="absolute top-16 right-4 z-20 w-80 bg-[#12161d]/95 border border-[#b49256]/45 rounded-lg p-3.5 shadow-2xl pointer-events-auto">
+        <div className="absolute top-11 [@media(min-width:1024px)_and_(min-height:561px)]:top-16 right-2 [@media(min-width:1024px)_and_(min-height:561px)]:right-4 z-20 w-60 sm:w-76 [@media(min-width:1024px)_and_(min-height:561px)]:w-80 max-h-[calc(100dvh-100px)] overflow-y-auto bg-[#12161d]/95 border border-[#b49256]/45 rounded-lg p-3 shadow-2xl pointer-events-auto">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <div className="text-[11px] uppercase tracking-wider font-semibold text-[#c9a55c]">
+              <div className="text-[10px] uppercase tracking-wider font-semibold text-[#c9a55c]">
                 {selectedVillage.owner === 'player'
                   ? 'O‘zlashtirilgan Hudud'
                   : selectedVillage.owner === 'enemy'
                     ? 'Raqib Qishlog‘i'
                     : 'Egasiz Qishloq'}
               </div>
-              <h2 className="font-display text-base font-bold text-[#f3ede0]">
+              <h2 className="font-display text-sm sm:text-base font-bold text-[#f3ede0]">
                 {selectedVillage.name}
               </h2>
             </div>
@@ -1997,24 +2133,24 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
               <X className="w-4 h-4" />
             </button>
           </div>
-          <p className="mt-1.5 text-xs text-[#c7bfae]">
+          <p className="mt-1 text-[11px] sm:text-xs text-[#c7bfae]">
             {selectedVillage.owner === 'player'
-              ? `Ushbu qishloq saltanatingizga biriktirilgan va har soniyada +${selectedVillage.bonusPerSec} ${RESOURCE_LABELS[selectedVillage.specialty]} beradi. Xohlasangiz uni to‘laqonli Qal'aga aylantirishingiz mumkin!`
+              ? `Ushbu qishloq saltanatingizga biriktirilgan va har soniyada +${selectedVillage.bonusPerSec} ${RESOURCE_LABELS[selectedVillage.specialty]} beradi. Uni to‘laqonli Qal'aga aylantirishingiz mumkin!`
               : selectedVillage.owner === 'enemy'
                 ? `Bu qishloq boshqa sarkarda nazoratida (+${selectedVillage.bonusPerSec}/s ${RESOURCE_LABELS[selectedVillage.specialty]}).`
-                : `Hech kimga tegishli bo'lmagan yer. Uni o'zlashtirib, saltanatingiz hududini kengaytiring va +${selectedVillage.bonusPerSec}/s ${RESOURCE_LABELS[selectedVillage.specialty]} daromad oling.`}
+                : `Hech kimga tegishli bo'lmagan yer. O'zlashtirib +${selectedVillage.bonusPerSec}/s ${RESOURCE_LABELS[selectedVillage.specialty]} daromad oling.`}
           </p>
           {selectedVillage.owner === 'neutral' ? (
             <button
               onClick={() => showToast(onClaimVillage(selectedVillage.id))}
-              className="mt-3 w-full py-2 px-3 rounded bg-[#b48332] hover:bg-[#c8943d] text-xs font-bold text-[#111317]"
+              className="mt-2.5 w-full py-1.5 px-3 rounded bg-[#b48332] hover:bg-[#c8943d] text-[11px] sm:text-xs font-bold text-[#111317]"
             >
               Yerni O'zlashtirish ({formatCostUz(selectedVillage.claimCost)})
             </button>
           ) : selectedVillage.owner === 'player' ? (
             <button
               onClick={() => showToast(onConvertVillageToCastle(selectedVillage.id))}
-              className="mt-3 w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded bg-[#273242] hover:bg-[#334157] border border-[#b49256]/50 text-xs font-bold text-[#f3ede0]"
+              className="mt-2.5 w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded bg-[#273242] hover:bg-[#334157] border border-[#b49256]/50 text-[11px] sm:text-xs font-bold text-[#f3ede0]"
             >
               <Castle className="w-3.5 h-3.5 text-[#d4a44a]" />
               Qal'aga Aylantirish ({formatCostUz(VILLAGE_TO_CASTLE_COST)})
@@ -2027,7 +2163,7 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
         !selectedOpenLand &&
         selectedSettlement &&
         selectedSettlement.owner === 'enemy' && (
-          <div className="absolute top-16 right-4 z-20 w-80 bg-[#12161d]/95 border border-[#9e2a2b]/60 rounded-lg p-3.5 shadow-2xl pointer-events-auto">
+          <div className="absolute top-11 [@media(min-width:1024px)_and_(min-height:561px)]:top-16 right-2 [@media(min-width:1024px)_and_(min-height:561px)]:right-4 z-20 w-64 sm:w-76 [@media(min-width:1024px)_and_(min-height:561px)]:w-80 max-h-[calc(100dvh-100px)] overflow-y-auto bg-[#12161d]/95 border border-[#9e2a2b]/60 rounded-lg p-3 shadow-2xl pointer-events-auto">
             <div className="flex items-start justify-between gap-2">
               <div>
                 <div className="text-[11px] uppercase tracking-wider font-semibold text-[#e2857a]">
@@ -2184,49 +2320,52 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
 
       {/* Placement Mode Banner */}
       {buildModeType && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-20 bg-[#12161d]/95 border border-[#d4a44a]/65 rounded-lg px-4 py-2 flex items-center gap-3 shadow-xl pointer-events-auto">
-          <span className="text-xs font-medium text-[#f3ede0]">
-            Joylashtirish: <strong className="text-[#e0b259]">{BUILDING_DEFS[buildModeType].name}</strong> — Qasringiz hududini bosing
+        <div className="absolute top-11 [@media(min-width:1024px)_and_(min-height:561px)]:top-16 left-1/2 -translate-x-1/2 z-20 bg-[#12161d]/95 border border-[#d4a44a]/65 rounded-lg px-3 py-1.5 flex items-center gap-2 sm:gap-3 shadow-xl pointer-events-auto max-w-[94vw]">
+          <span className="text-[11px] sm:text-xs font-medium text-[#f3ede0] truncate">
+            Joylashtirish: <strong className="text-[#e0b259]">{BUILDING_DEFS[buildModeType].name}</strong>
           </span>
           <button
             onClick={() => setBuildRotation((r) => r + Math.PI / 4)}
-            className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#262d38] hover:bg-[#313b4a] text-xs text-[#ece6d8]"
+            className="flex items-center gap-1 px-2 py-1 rounded bg-[#262d38] hover:bg-[#313b4a] text-[11px] text-[#ece6d8] shrink-0"
           >
-            <RotateCw className="w-3.5 h-3.5" /> Burish (R)
+            <RotateCw className="w-3 h-3" /> Burish
           </button>
           <button
             onClick={() => setBuildModeType(null)}
-            className="px-2.5 py-1 rounded bg-[#5c2520] hover:bg-[#77312a] text-xs text-white"
+            className="px-2 py-1 rounded bg-[#5c2520] hover:bg-[#77312a] text-[11px] text-white shrink-0"
           >
-            Bekor qilish
+            Bekor
           </button>
         </div>
       )}
 
       {toast && (
-        <div className="absolute top-28 left-1/2 -translate-x-1/2 z-30 bg-[#1c2028] border border-[#d4a44a]/60 text-[#f6e6c2] px-4 py-2 rounded-md text-xs font-medium shadow-2xl">
+        <div className="absolute top-22 [@media(min-width:1024px)_and_(min-height:561px)]:top-28 left-1/2 -translate-x-1/2 z-30 bg-[#1c2028] border border-[#d4a44a]/60 text-[#f6e6c2] px-4 py-2 rounded-md text-xs font-medium shadow-2xl max-w-[90vw] text-center">
           {toast}
         </div>
       )}
 
       {/* Clash of Clans Style Single-Button Build Drawer */}
       {buildShopOpen && (
-        <div className="absolute bottom-20 left-1/2 -translate-x-1/2 z-25 w-[min(940px,95vw)] bg-[#12161d]/95 border border-[#b49256]/50 rounded-xl p-3 shadow-2xl pointer-events-auto">
-          <div className="flex items-center justify-between pb-2 mb-2.5 border-b border-white/10">
+        <div className="absolute bottom-14 sm:bottom-16 [@media(min-width:1024px)_and_(min-height:561px)]:bottom-20 left-1/2 -translate-x-1/2 z-25 w-[min(940px,95vw)] max-h-[60dvh] overflow-y-auto bg-[#12161d]/95 border border-[#b49256]/50 rounded-xl p-3 shadow-2xl pointer-events-auto">
+          <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-white/10">
             <div className="flex items-center gap-2 flex-wrap">
               <Hammer className="w-4 h-4 text-[#d4a44a]" />
-              <h3 className="font-display text-sm font-bold text-[#f3ede0]">
-                Qurilish Bo‘limi — {activeOwnedSettlement?.name}
+              <h3 className="font-display text-xs sm:text-sm font-bold text-[#f3ede0]">
+                Qurilish — {activeOwnedSettlement?.name}
               </h3>
               {activeOwnedSettlement && (
                 <span className="px-2 py-0.5 rounded bg-[#273242] border border-[#b49256]/40 text-[10px] font-semibold text-[#e8c67a]">
-                  Yangi binolar {activeOwnedSettlement.castleLevel}-darajada quriladi
+                  Lv.{activeOwnedSettlement.castleLevel}
                 </span>
               )}
+              <span className="[@media(min-width:1024px)_and_(min-height:561px)]:hidden text-[10px] font-mono-num text-[#cfc7b4]">
+                Oziq {Math.floor(resources.food)} · Yog' {Math.floor(resources.wood)} · Tosh {Math.floor(resources.stone)} · Tem {Math.floor(resources.iron)} · Olt {Math.floor(resources.gold)}
+              </span>
             </div>
             <button
               onClick={() => setBuildShopOpen(false)}
-              className="text-[#9c9484] hover:text-white"
+              className="text-[#9c9484] hover:text-white shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -2253,7 +2392,7 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
                       );
                     }
                   }}
-                  className={`shrink-0 w-40 text-left p-2.5 rounded-lg border transition-colors ${
+                  className={`shrink-0 w-36 sm:w-40 text-left p-2 sm:p-2.5 rounded-lg border transition-colors ${
                     affordable
                       ? 'bg-[#191f28] hover:bg-[#242c38] border-white/15 hover:border-[#d4a44a]/70'
                       : 'bg-[#141820]/80 border-white/5 opacity-65'
@@ -2282,17 +2421,20 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
 
       {/* Army Recruitment Drawer */}
       {armyShopOpen && activeOwnedSettlement && (
-        <div className="absolute bottom-20 left-1/2 -translate-x-1/2 z-25 w-[min(940px,95vw)] bg-[#12161d]/95 border border-[#b49256]/50 rounded-xl p-3 shadow-2xl pointer-events-auto">
-          <div className="flex items-center justify-between pb-2 mb-2.5 border-b border-white/10">
-            <div className="flex items-center gap-2">
+        <div className="absolute bottom-14 sm:bottom-16 [@media(min-width:1024px)_and_(min-height:561px)]:bottom-20 left-1/2 -translate-x-1/2 z-25 w-[min(940px,95vw)] max-h-[60dvh] overflow-y-auto bg-[#12161d]/95 border border-[#b49256]/50 rounded-xl p-3 shadow-2xl pointer-events-auto">
+          <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-white/10">
+            <div className="flex items-center gap-2 flex-wrap">
               <Shield className="w-4 h-4 text-[#d4a44a]" />
-              <h3 className="font-display text-sm font-bold text-[#f3ede0]">
+              <h3 className="font-display text-xs sm:text-sm font-bold text-[#f3ede0]">
                 Qo‘shin Tayyorlash — {activeOwnedSettlement.name}
               </h3>
+              <span className="[@media(min-width:1024px)_and_(min-height:561px)]:hidden text-[10px] font-mono-num text-[#cfc7b4]">
+                Oziq {Math.floor(resources.food)} · Olt {Math.floor(resources.gold)} · Qurol {Math.floor(resources.weapons)} · Aholi {population}/{populationCap}
+              </span>
             </div>
             <button
               onClick={() => setArmyShopOpen(false)}
-              className="text-[#9c9484] hover:text-white"
+              className="text-[#9c9484] hover:text-white shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -2308,7 +2450,7 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
               return (
                 <div
                   key={uType}
-                  className={`shrink-0 w-42 p-2.5 rounded-lg border flex flex-col justify-between ${
+                  className={`shrink-0 w-40 sm:w-42 p-2 sm:p-2.5 rounded-lg border flex flex-col justify-between ${
                     hasBuilding
                       ? 'bg-[#191f28] border-white/10'
                       : 'bg-[#141820]/75 border-white/5 opacity-65'
@@ -2357,13 +2499,163 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
         </div>
       )}
 
+      {/* Defense Strategy Drawer (Mudofaa Strategiyasi) */}
+      {defenseOpen && activeOwnedSettlement && (() => {
+        const plan = activeOwnedSettlement.defensePlan || DEFAULT_DEFENSE_PLAN;
+        return (
+          <div className="absolute bottom-14 sm:bottom-16 [@media(min-width:1024px)_and_(min-height:561px)]:bottom-20 left-1/2 -translate-x-1/2 z-25 w-[min(920px,95vw)] max-h-[62dvh] overflow-y-auto bg-[#12161d]/95 border border-[#b49256]/55 rounded-xl p-3 sm:p-3.5 shadow-2xl pointer-events-auto">
+            <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-white/10">
+              <div className="flex items-center gap-2 flex-wrap">
+                <ShieldAlert className="w-4 h-4 text-[#e0b259]" />
+                <h3 className="font-display text-xs sm:text-sm font-bold text-[#f3ede0]">
+                  Mudofaa Strategiyasi — {activeOwnedSettlement.name}
+                </h3>
+                {activeStats && (
+                  <span className="px-2 py-0.5 rounded bg-[#273242] border border-[#b49256]/40 text-[10px] font-mono-num text-[#f3cf7a]">
+                    Mudofaa kuchi: {activeStats.defenseRating}
+                  </span>
+                )}
+                <span className="[@media(min-width:1024px)_and_(min-height:561px)]:hidden text-[10px] font-mono-num text-[#cfc7b4]">
+                  Yog' {Math.floor(resources.wood)} · Temir {Math.floor(resources.iron)} · Oltin {Math.floor(resources.gold)}
+                </span>
+              </div>
+              <button
+                onClick={() => setDefenseOpen(false)}
+                className="text-[#9c9484] hover:text-white shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-3">
+              {/* 1. Defense Posture */}
+              <div>
+                <div className="text-[10px] uppercase tracking-wider font-semibold text-[#c9a55c] mb-1.5">
+                  1. Qo‘shin Mudofaa Safi (3D Qamalda ishlaydi)
+                </div>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                  {(Object.keys(DEFENSE_POSTURE_DEFS) as DefensePosture[]).map((posture) => {
+                    const def = DEFENSE_POSTURE_DEFS[posture];
+                    const active = plan.posture === posture;
+                    return (
+                      <button
+                        key={posture}
+                        onClick={() => onUpdateDefensePlan(activeOwnedSettlement.id, { posture })}
+                        className={`p-2 rounded-lg border text-left transition-colors ${
+                          active
+                            ? 'bg-[#362b17] border-[#e0b259]'
+                            : 'bg-[#191f28] border-white/10 hover:border-[#b49256]/60'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold text-[#f3ede0] leading-tight">
+                          {def.name}
+                        </div>
+                        <div className="text-[10px] text-[#d4a44a] mt-0.5">{def.subtitle}</div>
+                        <div className="text-[10px] text-[#b8b0a0] mt-1 leading-snug">
+                          {def.bonusText}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 2. Target Priority */}
+              <div>
+                <div className="text-[10px] uppercase tracking-wider font-semibold text-[#c9a55c] mb-1.5">
+                  2. Nishon Ustuvorligi
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {(Object.keys(DEFENSE_PRIORITY_DEFS) as DefenseTargetPriority[]).map((prio) => {
+                    const def = DEFENSE_PRIORITY_DEFS[prio];
+                    const active = plan.targetPriority === prio;
+                    return (
+                      <button
+                        key={prio}
+                        onClick={() =>
+                          onUpdateDefensePlan(activeOwnedSettlement.id, { targetPriority: prio })
+                        }
+                        className={`p-2 rounded-lg border text-left transition-colors ${
+                          active
+                            ? 'bg-[#253244] border-[#8cb4e8]'
+                            : 'bg-[#191f28] border-white/10 hover:border-white/30'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold text-[#f3ede0]">{def.name}</div>
+                        <div className="text-[10px] text-[#b8b0a0] mt-0.5 leading-snug">
+                          {def.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 3. Siege Traps */}
+              <div>
+                <div className="text-[10px] uppercase tracking-wider font-semibold text-[#c9a55c] mb-1.5">
+                  3. Qamal Tuzoqlari (Darvoza oldi himoyasi)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {(Object.keys(DEFENSE_TRAP_DEFS) as DefenseTrapKey[]).map((tKey) => {
+                    const trap = DEFENSE_TRAP_DEFS[tKey];
+                    const installed = Boolean(plan[tKey]);
+                    const affordable = canAfford(resources, trap.cost);
+                    return (
+                      <div
+                        key={tKey}
+                        className={`p-2.5 rounded-lg border flex flex-col justify-between gap-2 ${
+                          installed
+                            ? 'bg-[#1a2e22] border-[#4ca86c]/60'
+                            : 'bg-[#191f28] border-white/10'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="flex items-center gap-1 text-xs font-semibold text-[#f3ede0]">
+                              <Flame className="w-3.5 h-3.5 text-[#e88b4d]" />
+                              {trap.name}
+                            </span>
+                            <span className="text-[10px] font-mono-num text-[#7be09f]">
+                              +{trap.defenseBonus}
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-[#b8b0a0] mt-1 leading-snug">
+                            {trap.description}
+                          </p>
+                        </div>
+                        {installed ? (
+                          <div className="w-full py-1 rounded bg-[#234730] text-center text-[10px] font-bold text-[#89f0ac]">
+                            O‘rnatilgan
+                          </div>
+                        ) : (
+                          <button
+                            disabled={!affordable}
+                            onClick={() =>
+                              showToast(onActivateDefenseTrap(activeOwnedSettlement.id, tKey))
+                            }
+                            className="w-full py-1.5 px-2 rounded bg-[#b48332] hover:bg-[#c8943d] disabled:opacity-45 text-[10px] font-bold text-[#111317]"
+                          >
+                            O‘rnatish ({formatCostUz(trap.cost)})
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Governor & Territory Expansion Drawer */}
       {governOpen && activeOwnedSettlement && (
-        <div className="absolute bottom-20 left-1/2 -translate-x-1/2 z-25 w-[min(860px,95vw)] bg-[#12161d]/95 border border-[#b49256]/50 rounded-xl p-3.5 shadow-2xl pointer-events-auto">
+        <div className="absolute bottom-14 sm:bottom-16 [@media(min-width:1024px)_and_(min-height:561px)]:bottom-20 left-1/2 -translate-x-1/2 z-25 w-[min(860px,95vw)] max-h-[60dvh] overflow-y-auto bg-[#12161d]/95 border border-[#b49256]/50 rounded-xl p-3 sm:p-3.5 shadow-2xl pointer-events-auto">
           <div className="flex items-center justify-between pb-2 mb-2.5 border-b border-white/10">
             <div className="flex items-center gap-2">
               <Crown className="w-4 h-4 text-[#d4a44a]" />
-              <h3 className="font-display text-sm font-bold text-[#f3ede0]">
+              <h3 className="font-display text-xs sm:text-sm font-bold text-[#f3ede0]">
                 Hokim va Hududni Kengaytirish — {activeOwnedSettlement.name}
               </h3>
             </div>
@@ -2420,87 +2712,110 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
         </div>
       )}
 
-      {/* Clean Unified Bottom Bar: Single "Qurish" Button (CoC style) + Quick Actions + Map Locator */}
-      <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-2 max-w-[96vw] pointer-events-auto">
-        {/* Single Clash of Clans style BUILD button */}
+      {/* Clean Unified Bottom Bar */}
+      <div className="absolute bottom-2 [@media(min-width:1024px)_and_(min-height:561px)]:bottom-4 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 max-w-[94vw] pointer-events-auto">
         <button
           onClick={() => {
             setBuildShopOpen((v) => !v);
             setArmyShopOpen(false);
             setGovernOpen(false);
+            setDefenseOpen(false);
           }}
-          className={`flex items-center gap-2 px-5 py-2.5 rounded-xl font-display text-sm font-bold shadow-2xl border transition-all ${
+          className={`flex items-center gap-1.5 px-3 sm:px-5 py-1.5 sm:py-2.5 rounded-xl font-display text-xs sm:text-sm font-bold shadow-2xl border transition-all ${
             buildShopOpen
               ? 'bg-[#e0b259] text-[#111317] border-[#fff0c2]'
               : 'bg-[#b48332] hover:bg-[#c8943d] text-[#111317] border-[#e6be73]'
           }`}
         >
-          <Hammer className="w-4 h-4" />
+          <Hammer className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           Qurish
         </button>
 
-        {/* Train Army button */}
         <button
           onClick={() => {
             setArmyShopOpen((v) => !v);
             setBuildShopOpen(false);
             setGovernOpen(false);
+            setDefenseOpen(false);
           }}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold shadow-xl border transition-colors ${
+          className={`flex items-center gap-1.5 px-2.5 sm:px-4 py-1.5 sm:py-2.5 rounded-xl text-[11px] sm:text-xs font-bold shadow-xl border transition-colors ${
             armyShopOpen
               ? 'bg-[#2a3444] text-[#f3cf7a] border-[#d4a44a]'
               : 'bg-[#12161d]/95 hover:bg-[#1c232e] text-[#ece6d8] border-[#b49256]/40'
           }`}
         >
-          <Shield className="w-4 h-4 text-[#d4a44a]" />
+          <Shield className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#d4a44a]" />
           Qo'shin
         </button>
 
-        {/* Governor & Territory button */}
+        <button
+          onClick={() => {
+            setDefenseOpen((v) => !v);
+            setBuildShopOpen(false);
+            setArmyShopOpen(false);
+            setGovernOpen(false);
+          }}
+          className={`flex items-center gap-1.5 px-2.5 sm:px-4 py-1.5 sm:py-2.5 rounded-xl text-[11px] sm:text-xs font-bold shadow-xl border transition-colors ${
+            ownedSettlements.some((s) => s.underSiege)
+              ? 'bg-[#5c1c1a] text-[#ffe1dd] border-[#ff6b5f]'
+              : defenseOpen
+                ? 'bg-[#2a3444] text-[#f3cf7a] border-[#d4a44a]'
+                : 'bg-[#12161d]/95 hover:bg-[#1c232e] text-[#ece6d8] border-[#b49256]/40'
+          }`}
+        >
+          <ShieldAlert
+            className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${
+              ownedSettlements.some((s) => s.underSiege) ? 'text-[#ff8a80]' : 'text-[#d4a44a]'
+            }`}
+          />
+          Mudofaa
+        </button>
+
         <button
           onClick={() => {
             setGovernOpen((v) => !v);
             setBuildShopOpen(false);
             setArmyShopOpen(false);
+            setDefenseOpen(false);
           }}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold shadow-xl border transition-colors ${
+          className={`flex items-center gap-1.5 px-2.5 sm:px-4 py-1.5 sm:py-2.5 rounded-xl text-[11px] sm:text-xs font-bold shadow-xl border transition-colors ${
             governOpen
               ? 'bg-[#2a3444] text-[#f3cf7a] border-[#d4a44a]'
               : 'bg-[#12161d]/95 hover:bg-[#1c232e] text-[#ece6d8] border-[#b49256]/40'
           }`}
         >
-          <Crown className="w-4 h-4 text-[#d4a44a]" />
+          <Crown className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#d4a44a]" />
           Boshqaruv
         </button>
 
-        {/* Quick Map Bookmarks: All Castles */}
-        <div className="hidden md:flex items-center gap-1 bg-[#12161d]/95 border border-[#b49256]/35 rounded-xl px-2 py-1.5 shadow-xl">
+        {/* Quick Map Bookmarks: All Castles (desktop only so landscape phone stays clean) */}
+        <div className="hidden [@media(min-width:1024px)_and_(min-height:561px)]:flex items-center gap-1 bg-[#12161d]/95 border border-[#b49256]/35 rounded-xl px-2 py-1.5 shadow-xl">
           {settlements.map((s) => (
-              <button
-                key={s.id}
-                onClick={() => {
-                  onSelectSettlement(s.id);
-                  onSelectVillage(null);
-                  sceneSyncRef.current?.focusCameraOn(s.worldX, s.worldZ, s.owner === 'player');
-                }}
-                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap ${
-                  selectedSettlementId === s.id
-                    ? 'bg-[#2c2517] text-[#f3cf7a]'
-                    : 'text-[#cfc7b4] hover:bg-white/5'
-                }`}
-              >
-                {s.owner === 'player' ? (
-                  <Flag className="w-3 h-3 text-[#d4a44a]" />
-                ) : (
-                  <Swords className="w-3 h-3 text-[#d66a5c]" />
-                )}
-                {s.name.split(' ')[0]} (Lv.{s.castleLevel})
-              </button>
-            ))}
+            <button
+              key={s.id}
+              onClick={() => {
+                onSelectSettlement(s.id);
+                onSelectVillage(null);
+                sceneSyncRef.current?.focusCameraOn(s.worldX, s.worldZ, s.owner === 'player');
+              }}
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap ${
+                selectedSettlementId === s.id
+                  ? 'bg-[#2c2517] text-[#f3cf7a]'
+                  : 'text-[#cfc7b4] hover:bg-white/5'
+              }`}
+            >
+              {s.owner === 'player' ? (
+                <Flag className="w-3 h-3 text-[#d4a44a]" />
+              ) : (
+                <Swords className="w-3 h-3 text-[#d66a5c]" />
+              )}
+              {s.name.split(' ')[0]} (Lv.{s.castleLevel})
+            </button>
+          ))}
         </div>
       </div>
 
-      {/* Bottom-Left Clickable Radar Minimap (jump anywhere on phone or PC) */}
+      {/* Bottom-Left Clickable Radar Minimap (visible on landscape phones & desktop) */}
       <div
         onClick={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
@@ -2511,7 +2826,7 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
           sceneSyncRef.current?.focusCameraOn(wx, wz, false);
         }}
         title="Xaritada kerakli joyga sakrash uchun bosing"
-        className="hidden sm:block absolute bottom-4 left-4 z-20 w-28 h-28 rounded-xl bg-[#273d2c] border border-[#b49256]/60 shadow-2xl overflow-hidden cursor-crosshair pointer-events-auto"
+        className="hidden min-[520px]:block absolute bottom-2 left-2 [@media(min-width:1024px)_and_(min-height:561px)]:bottom-4 [@media(min-width:1024px)_and_(min-height:561px)]:left-4 z-20 w-16 h-16 sm:w-22 sm:h-22 [@media(min-width:1024px)_and_(min-height:561px)]:w-28 [@media(min-width:1024px)_and_(min-height:561px)]:h-28 rounded-xl bg-[#273d2c] border border-[#b49256]/60 shadow-2xl overflow-hidden cursor-crosshair pointer-events-auto"
       >
         {/* Subtle river stripe on minimap */}
         <div
@@ -2519,43 +2834,43 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
         />
         {/* All castles */}
         {settlements.map((s) => (
-            <span
-              key={`rad_${s.id}`}
-              className="absolute w-2.5 h-2.5 -translate-x-1/2 -translate-y-1/2 rounded-sm border border-white/70 pointer-events-none"
-              style={{
-                left: `${((s.worldX + WORLD_HALF_SIZE) / (WORLD_HALF_SIZE * 2)) * 100}%`,
-                top: `${((s.worldZ + WORLD_HALF_SIZE) / (WORLD_HALF_SIZE * 2)) * 100}%`,
-                backgroundColor: s.bannerColor,
-              }}
-            />
-          ))}
+          <span
+            key={`rad_${s.id}`}
+            className="absolute w-2 h-2 sm:w-2.5 sm:h-2.5 -translate-x-1/2 -translate-y-1/2 rounded-sm border border-white/70 pointer-events-none"
+            style={{
+              left: `${((s.worldX + WORLD_HALF_SIZE) / (WORLD_HALF_SIZE * 2)) * 100}%`,
+              top: `${((s.worldZ + WORLD_HALF_SIZE) / (WORLD_HALF_SIZE * 2)) * 100}%`,
+              backgroundColor: s.bannerColor,
+            }}
+          />
+        ))}
         {/* Live camera reticle */}
         <div
           ref={radarCameraDotRef}
-          className="absolute w-4 h-4 -translate-x-1/2 -translate-y-1/2 rounded-sm border-2 border-[#f8d77a] pointer-events-none"
+          className="absolute w-3.5 h-3.5 sm:w-4 sm:h-4 -translate-x-1/2 -translate-y-1/2 rounded-sm border-2 border-[#f8d77a] pointer-events-none"
           style={{ left: '30%', top: '65%' }}
         />
-        <span className="absolute bottom-1 left-1.5 text-[8px] font-semibold text-[#d4cbb8]/90 pointer-events-none">
+        <span className="hidden sm:inline absolute bottom-1 left-1.5 text-[8px] font-semibold text-[#d4cbb8]/90 pointer-events-none">
           Xarita
         </span>
       </div>
 
       {/* Bottom-Right Mobile Touch Mode Toggle + Zoom Controls */}
-      <div className="absolute bottom-4 right-4 z-20 flex flex-col items-end gap-1.5 pointer-events-auto">
+      <div className="absolute bottom-2 right-2 [@media(min-width:1024px)_and_(min-height:561px)]:bottom-4 [@media(min-width:1024px)_and_(min-height:561px)]:right-4 z-20 flex flex-col items-end gap-1 pointer-events-auto">
         <button
           onClick={() => setTouchMode((m) => (m === 'pan' ? 'rotate' : 'pan'))}
           title="Telefonda barmoq bilan yurish yoki aylantirish rejimini almashtirish"
-          className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#12161d]/95 hover:bg-[#1e2531] border border-[#b49256]/45 text-[11px] font-semibold text-[#f3cf7a] shadow-lg"
+          className="flex items-center gap-1 px-2 py-1 rounded-lg bg-[#12161d]/95 hover:bg-[#1e2531] border border-[#b49256]/45 text-[10px] sm:text-[11px] font-semibold text-[#f3cf7a] shadow-lg"
         >
           {touchMode === 'pan' ? (
             <>
-              <Hand className="w-3.5 h-3.5" />
+              <Hand className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
               <span>Surish</span>
             </>
           ) : (
             <>
-              <RotateCw className="w-3.5 h-3.5" />
-              <span>Aylantirish</span>
+              <RotateCw className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              <span>Burish</span>
             </>
           )}
         </button>
@@ -2563,16 +2878,16 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
           <button
             onClick={() => sceneSyncRef.current?.zoomCamera(0.75)}
             title="Yaqinlashtirish"
-            className="p-2 rounded-lg bg-[#12161d]/95 hover:bg-[#1e2531] border border-[#b49256]/35 text-[#ece6d8] shadow-lg"
+            className="p-1.5 sm:p-2 rounded-lg bg-[#12161d]/95 hover:bg-[#1e2531] border border-[#b49256]/35 text-[#ece6d8] shadow-lg"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           </button>
           <button
             onClick={() => sceneSyncRef.current?.zoomCamera(1.32)}
             title="Uzoqlashtirish"
-            className="p-2 rounded-lg bg-[#12161d]/95 hover:bg-[#1e2531] border border-[#b49256]/35 text-[#ece6d8] shadow-lg"
+            className="p-1.5 sm:p-2 rounded-lg bg-[#12161d]/95 hover:bg-[#1e2531] border border-[#b49256]/35 text-[#ece6d8] shadow-lg"
           >
-            <Minus className="w-4 h-4" />
+            <Minus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           </button>
         </div>
       </div>

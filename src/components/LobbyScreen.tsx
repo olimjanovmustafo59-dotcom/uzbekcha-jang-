@@ -110,7 +110,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   };
 
   return (
-    <div className="relative w-screen h-dvh overflow-y-auto bg-[#0b0f16] text-[#f0e6d2] flex flex-col items-center justify-center p-4 sm:p-6">
+    <div className="relative w-screen h-dvh overflow-y-auto bg-[#0b0f16] text-[#f0e6d2] flex flex-col items-center p-4 sm:p-6">
       {/* Subtle atmospheric golden backdrop */}
       <div
         className="pointer-events-none fixed inset-0 opacity-40"
@@ -120,7 +120,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
         }}
       />
 
-      <div className="relative z-10 w-full max-w-4xl flex flex-col gap-5">
+      <div className="relative z-10 my-auto w-full max-w-4xl flex flex-col gap-5">
         {/* Title Banner */}
         <div className="text-center flex flex-col items-center gap-2">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded bg-[#171d27] border border-[#b49256]/40 text-[11px] uppercase tracking-[0.2em] text-[#e0b259]">

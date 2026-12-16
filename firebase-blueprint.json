@@ -23,6 +23,16 @@
           "type": "boolean",
           "description": "Whether the match has started."
         },
+        "winnerId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Player ID of the winning commander once only one castle owner remains, or empty string."
+        },
+        "winnerName": {
+          "type": "string",
+          "maxLength": 24,
+          "description": "Name of the winning commander, or empty string."
+        },
         "playerCount": {
           "type": "integer",
           "description": "Current number of joined players (1-6)."
@@ -42,7 +52,7 @@
           "description": "Server timestamp of last room update."
         }
       },
-      "required": ["roomCode", "hostId", "started", "playerCount", "memberIds", "createdAt", "updatedAt"]
+      "required": ["roomCode", "hostId", "started", "winnerId", "winnerName", "playerCount", "memberIds", "createdAt", "updatedAt"]
     },
     "RoomPlayer": {
       "title": "RoomPlayer",
@@ -176,6 +186,7 @@
         "worldZ": { "type": "number" },
         "buildings": { "type": "array" },
         "garrison": { "type": "object" },
+        "defensePlan": { "type": "object" },
         "defenseRating": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -194,6 +205,7 @@
         "worldZ",
         "buildings",
         "garrison",
+        "defensePlan",
         "defenseRating",
         "createdAt",
         "updatedAt"

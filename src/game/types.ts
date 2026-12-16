@@ -63,6 +63,22 @@ export interface PlacedBuilding {
   destroyed: boolean;
 }
 
+export type DefensePosture =
+  | 'balanced'
+  | 'wall_volley'
+  | 'sally_sortie'
+  | 'citadel_stand';
+
+export type DefenseTargetPriority = 'nearest' | 'siege_first' | 'ranged_first';
+
+export interface DefensePlan {
+  posture: DefensePosture;
+  targetPriority: DefenseTargetPriority;
+  spikeTraps: boolean;
+  boilingOil: boolean;
+  arrowVolleys: boolean;
+}
+
 export interface Settlement {
   id: string;
   name: string;
@@ -81,6 +97,7 @@ export interface Settlement {
   defenseRating: number;
   growthProgress: number; // 0..100 for slow AI castle growth over time
   underSiege?: boolean;
+  defensePlan?: DefensePlan;
 }
 
 export interface MapVillage {
@@ -105,6 +122,7 @@ export interface MarchWaypoint {
 export interface MarchingArmy {
   id: string;
   name: string;
+  owner?: 'player' | 'enemy';
   originSettlementId: string;
   targetSettlementId: string;
   isScout?: boolean;
@@ -119,6 +137,7 @@ export interface MarchingArmy {
   totalDistance: number;
   remainingDistance: number;
   currentTerrain: MarchWaypoint['terrain'];
+  arrivedAtMs?: number;
 }
 
 export interface BattleBattalionConfig {
@@ -134,6 +153,7 @@ export interface BattleBattalionConfig {
 
 export interface ActiveBattleContext {
   armyId: string;
+  role?: 'attacker' | 'defender';
   originSettlementId: string;
   targetSettlementId: string;
   isSiege: boolean;
@@ -143,10 +163,13 @@ export interface ActiveBattleContext {
   enemyBuildings: PlacedBuilding[];
   enemyName: string;
   enemyBannerColor: string;
+  playerBannerColor?: string;
+  defensePlan?: DefensePlan;
 }
 
 export interface BattleResultSummary {
   victory: boolean;
+  role?: 'attacker' | 'defender';
   targetSettlementId: string;
   targetName: string;
   playerInitial: number;
@@ -154,6 +177,7 @@ export interface BattleResultSummary {
   enemyInitial: number;
   enemySurvivors: number;
   survivingPlayerUnits: ArmyCounts;
+  survivingEnemyUnits?: ArmyCounts;
   damagedBuildingIds: string[];
   destroyedBuildingIds: string[];
   loot: Partial<ResourceBundle>;
@@ -177,4 +201,6 @@ export interface GameState {
   campaignDay: number;
   soundEnabled: boolean;
   exploredCells?: number[];
+  aiRaidTimerSec?: number;
+  gameOutcome?: 'victory' | 'defeat' | null;
 }

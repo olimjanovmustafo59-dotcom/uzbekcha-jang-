@@ -11,8 +11,12 @@ interface TelegramWebAppInstance {
     user?: TelegramWebAppUser;
     start_param?: string;
   };
+  isFullscreen?: boolean;
   ready?: () => void;
   expand?: () => void;
+  requestFullscreen?: () => void;
+  exitFullscreen?: () => void;
+  lockOrientation?: () => void;
   disableVerticalSwipes?: () => void;
   setHeaderColor?: (color: string) => void;
   setBackgroundColor?: (color: string) => void;
@@ -53,8 +57,12 @@ export function initTelegramMiniApp(): TelegramContextInfo {
       tg.disableVerticalSwipes?.();
       tg.setHeaderColor?.('#0e1116');
       tg.setBackgroundColor?.('#0e1116');
+      // Request native Telegram Mini App fullscreen when supported (removes top Telegram bar on phone)
+      if (!tg.isFullscreen && typeof tg.requestFullscreen === 'function') {
+        tg.requestFullscreen();
+      }
     } catch {
-      // ignore if outside Telegram client
+      // ignore if outside Telegram client or unsupported version
     }
   }
 
@@ -71,6 +79,71 @@ export function initTelegramMiniApp(): TelegramContextInfo {
     displayName: displayName.slice(0, 20),
     startRoomCode,
   };
+}
+
+export async function enterMobileLandscapeFullscreen(): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  let entered = false;
+
+  const tg = window.Telegram?.WebApp;
+  if (tg && typeof tg.requestFullscreen === 'function') {
+    try {
+      tg.expand?.();
+      tg.requestFullscreen();
+      entered = true;
+    } catch {
+      // ignore
+    }
+  }
+
+  const docEl = document.documentElement as HTMLElement & {
+    webkitRequestFullscreen?: () => Promise<void> | void;
+  };
+  try {
+    if (!document.fullscreenElement) {
+      if (typeof docEl.requestFullscreen === 'function') {
+        await docEl.requestFullscreen();
+        entered = true;
+      } else if (typeof docEl.webkitRequestFullscreen === 'function') {
+        await docEl.webkitRequestFullscreen();
+        entered = true;
+      }
+    }
+  } catch {
+    // ignore if browser blocks fullscreen outside gesture
+  }
+
+  try {
+    const orient = screen.orientation as ScreenOrientation & {
+      lock?: (orientation: string) => Promise<void>;
+    };
+    if (orient && typeof orient.lock === 'function') {
+      await orient.lock('landscape');
+    }
+  } catch {
+    // ignore if orientation lock is unsupported (e.g. iOS Safari)
+  }
+
+  return entered;
+}
+
+export async function exitGameFullscreen(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  const tg = window.Telegram?.WebApp;
+  try {
+    if (tg?.isFullscreen && typeof tg.exitFullscreen === 'function') {
+      tg.exitFullscreen();
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+      await document.exitFullscreen();
+    }
+  } catch {
+    // ignore
+  }
 }
 
 export const TELEGRAM_BOT_URL = 'https://t.me/haogamebot';

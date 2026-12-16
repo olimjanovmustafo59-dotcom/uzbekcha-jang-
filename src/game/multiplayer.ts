@@ -22,6 +22,9 @@ import {
 } from './telegram';
 import {
   BUILDING_DEFS,
+  DEFAULT_DEFENSE_PLAN,
+  DEFENSE_TRAP_DEFS,
+  DefenseTrapKey,
   INITIAL_RESOURCES,
   INITIAL_VILLAGES,
   UNIT_DEFS,
@@ -50,6 +53,7 @@ import type {
   ArmyCounts,
   BattleResultSummary,
   BuildingType,
+  DefensePlan,
   GovernorRole,
   MapVillage,
   MarchWaypoint,
@@ -321,6 +325,26 @@ function interpolateArmy(docData: RoomArmyDoc, nowMs: number): {
   };
 }
 
+function sanitizeDefensePlan(dp?: Partial<DefensePlan>): DefensePlan {
+  const posture =
+    dp?.posture === 'wall_volley' ||
+    dp?.posture === 'sally_sortie' ||
+    dp?.posture === 'citadel_stand'
+      ? dp.posture
+      : 'balanced';
+  const targetPriority =
+    dp?.targetPriority === 'siege_first' || dp?.targetPriority === 'ranged_first'
+      ? dp.targetPriority
+      : 'nearest';
+  return {
+    posture,
+    targetPriority,
+    spikeTraps: Boolean(dp?.spikeTraps),
+    boilingOil: Boolean(dp?.boilingOil),
+    arrowVolleys: Boolean(dp?.arrowVolleys),
+  };
+}
+
 function toClientSettlement(s: RoomSettlementDoc, myUid: string): Settlement {
   return {
     id: s.id,
@@ -339,6 +363,7 @@ function toClientSettlement(s: RoomSettlementDoc, myUid: string): Settlement {
     garrison: { ...s.garrison },
     defenseRating: s.defenseRating,
     growthProgress: 0,
+    defensePlan: sanitizeDefensePlan(s.defensePlan),
   };
 }
 
@@ -368,6 +393,7 @@ class MultiplayerClient {
   private villageDocs: RoomVillageDoc[] = [];
   private armyDocs: RoomArmyDoc[] = [];
   private lastKnownArrivedIds = new Set<string>();
+  private lastKnownIncomingIds = new Set<string>();
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -664,18 +690,61 @@ class MultiplayerClient {
       settlementId: p.settlementId,
     }));
 
-    const settlements: Settlement[] = this.settlementDocs.map((s) =>
-      toClientSettlement(s, uid),
+    const mySettlementIds = new Set(
+      this.settlementDocs.filter((s) => s.ownerPlayerId === uid).map((s) => s.id),
     );
+    const targetedSettlementIds = new Set<string>();
+
+    const armies: MarchingArmy[] = [];
+    for (const a of this.armyDocs) {
+      if (a.status === 'completed') continue;
+      const interp = interpolateArmy(a, nowMs);
+      const isMine = a.ownerPlayerId === uid;
+      const targetsMe = !isMine && mySettlementIds.has(a.targetSettlementId);
+      if (targetsMe) {
+        targetedSettlementIds.add(a.targetSettlementId);
+        if (!this.lastKnownIncomingIds.has(a.id)) {
+          this.lastKnownIncomingIds.add(a.id);
+          const targetS = this.settlementDocs.find((s) => s.id === a.targetSettlementId);
+          this.lastAlert = `DIQQAT! ${a.ownerName} sizning ${targetS?.name || "Qal'a"}ingizga hujum qilmoqda! Mudofaa strategiyasini sozlang!`;
+          tacticalAudio.playWarHorn();
+        }
+      }
+      if (isMine && interp.arrived && !this.lastKnownArrivedIds.has(a.id)) {
+        this.lastKnownArrivedIds.add(a.id);
+        const targetS = this.settlementDocs.find((s) => s.id === a.targetSettlementId);
+        this.lastAlert = `${targetS?.name || "Dushman qal'asi"} oldiga qo‘shin yetib keldi! Qamalga kirishishingiz mumkin.`;
+      }
+      armies.push({
+        id: a.id,
+        name: isMine ? a.name : `${a.ownerName} Qo'shini`,
+        owner: isMine ? 'player' : 'enemy',
+        originSettlementId: a.originSettlementId,
+        targetSettlementId: a.targetSettlementId,
+        units: { ...a.units },
+        route: a.route,
+        routeIndex: interp.routeIndex,
+        segmentProgress: interp.segmentProgress,
+        worldX: interp.worldX,
+        worldZ: interp.worldZ,
+        heading: interp.heading,
+        status: (isMine || targetsMe) && interp.arrived ? 'arrived' : 'marching',
+        totalDistance: a.totalDistance,
+        remainingDistance: interp.remainingDistance,
+        currentTerrain: interp.currentTerrain,
+      });
+    }
+
+    const settlements: Settlement[] = this.settlementDocs.map((s) => ({
+      ...toClientSettlement(s, uid),
+      underSiege: targetedSettlementIds.has(s.id),
+    }));
 
     const villages: MapVillage[] = this.villageDocs
       .filter((v) => !v.convertedToCastle)
       .map((v) => ({
         id: v.id,
-        name:
-          v.ownerPlayerId && v.ownerPlayerId !== uid
-            ? `${v.name} (${playerNameMap.get(v.ownerPlayerId) || 'Raqib'})`
-            : v.name,
+        name: v.name,
         worldX: v.worldX,
         worldZ: v.worldZ,
         owner:
@@ -690,39 +759,15 @@ class MultiplayerClient {
         territoryRadius: v.territoryRadius,
       }));
 
-    const armies: MarchingArmy[] = [];
-    for (const a of this.armyDocs) {
-      if (a.status === 'completed') continue;
-      const interp = interpolateArmy(a, nowMs);
-      const isMine = a.ownerPlayerId === uid;
-      if (isMine && interp.arrived && !this.lastKnownArrivedIds.has(a.id)) {
-        this.lastKnownArrivedIds.add(a.id);
-        const targetS = this.settlementDocs.find((s) => s.id === a.targetSettlementId);
-        this.lastAlert = `${targetS?.name || "Dushman qal'asi"} oldiga qo‘shin yetib keldi! Qamalga kirishishingiz mumkin.`;
-      }
-      armies.push({
-        id: a.id,
-        name: isMine ? a.name : `${a.ownerName} Qo'shini`,
-        originSettlementId: a.originSettlementId,
-        targetSettlementId: a.targetSettlementId,
-        units: { ...a.units },
-        route: a.route,
-        routeIndex: interp.routeIndex,
-        segmentProgress: interp.segmentProgress,
-        worldX: interp.worldX,
-        worldZ: interp.worldZ,
-        heading: interp.heading,
-        status: isMine && interp.arrived ? 'arrived' : 'marching',
-        totalDistance: a.totalDistance,
-        remainingDistance: interp.remainingDistance,
-        currentTerrain: interp.currentTerrain,
-      });
-    }
+    const eliminated = Boolean(this.roomDoc.started) && mySettlementIds.size === 0;
 
     this.roomState = {
       roomCode: this.roomDoc.roomCode,
       hostId: this.roomDoc.hostId,
       started: this.roomDoc.started,
+      winnerId: this.roomDoc.winnerId || '',
+      winnerName: this.roomDoc.winnerName || '',
+      eliminated,
       players,
       myPlayerId: uid,
       myResources: econ.resources,
@@ -808,6 +853,7 @@ class MultiplayerClient {
       worldZ: seat.worldZ,
       buildings,
       garrison,
+      defensePlan: { ...DEFAULT_DEFENSE_PLAN },
       defenseRating,
     };
   }
@@ -848,6 +894,8 @@ class MultiplayerClient {
         roomCode,
         hostId: uid,
         started: false,
+        winnerId: '',
+        winnerName: '',
         playerCount: 1,
         memberIds: [uid],
         createdAt: serverTimestamp(),
@@ -1047,6 +1095,7 @@ class MultiplayerClient {
     this.villageDocs = [];
     this.armyDocs = [];
     this.lastKnownArrivedIds.clear();
+    this.lastKnownIncomingIds.clear();
     this.roomState = null;
     this.activeBattle = null;
     this.lastAlert = null;
@@ -1335,6 +1384,68 @@ class MultiplayerClient {
     }).catch((err) => handleFirestoreError(err, OperationType.UPDATE, path));
   }
 
+  updateDefensePlan(
+    settlementId: string,
+    partial: Partial<Pick<DefensePlan, 'posture' | 'targetPriority'>>,
+  ): void {
+    const ctx = this.getActionContext();
+    if (!ctx) return;
+    const s = this.settlementDocs.find((item) => item.id === settlementId);
+    if (!s || s.ownerPlayerId !== ctx.uid) return;
+    const nextPlan = sanitizeDefensePlan({
+      ...(s.defensePlan || DEFAULT_DEFENSE_PLAN),
+      ...partial,
+    });
+    const nextStats = computeSettlementStats({
+      ...toClientSettlement(s, ctx.uid),
+      defensePlan: nextPlan,
+    });
+    const path = `rooms/${ctx.roomCode}/settlements/${s.id}`;
+    updateDoc(doc(db, path), {
+      defensePlan: nextPlan,
+      defenseRating: nextStats.defenseRating,
+      updatedAt: serverTimestamp(),
+    }).catch((err) => handleFirestoreError(err, OperationType.UPDATE, path));
+  }
+
+  activateDefenseTrap(settlementId: string, trapKey: DefenseTrapKey): string | undefined {
+    const ctx = this.getActionContext();
+    if (!ctx) return 'Serverga ulanish uzilgan.';
+    const s = this.settlementDocs.find((item) => item.id === settlementId);
+    if (!s || s.ownerPlayerId !== ctx.uid) return 'Qasr sizga tegishli emas.';
+    const currPlan = sanitizeDefensePlan(s.defensePlan);
+    if (currPlan[trapKey]) {
+      return `${DEFENSE_TRAP_DEFS[trapKey].name} allaqachon o‘rnatilgan.`;
+    }
+    const trapDef = DEFENSE_TRAP_DEFS[trapKey];
+    if (!canAfford(ctx.liveResources, trapDef.cost)) {
+      return `${trapDef.name} uchun resurs yetarli emas.`;
+    }
+    const nextPlan = sanitizeDefensePlan({ ...currPlan, [trapKey]: true });
+    const nextStats = computeSettlementStats({
+      ...toClientSettlement(s, ctx.uid),
+      defensePlan: nextPlan,
+    });
+    const nextRes = sanitizeResourceBundle(spendResources(ctx.liveResources, trapDef.cost));
+    tacticalAudio.playBuildImpact();
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'rooms', ctx.roomCode, 'players', ctx.uid), {
+      resources: nextRes,
+      resourcesUpdatedAtMs: Date.now(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'rooms', ctx.roomCode, 'settlements', s.id), {
+      defensePlan: nextPlan,
+      defenseRating: nextStats.defenseRating,
+      updatedAt: serverTimestamp(),
+    });
+    batch.commit().catch((err) => {
+      handleFirestoreError(err, OperationType.WRITE, `rooms/${ctx.roomCode}/settlements/${s.id}`);
+    });
+    return undefined;
+  }
+
   claimVillage(villageId: string): string | undefined {
     const ctx = this.getActionContext();
     if (!ctx) return 'Serverga ulanish uzilgan.';
@@ -1481,6 +1592,7 @@ class MultiplayerClient {
       worldZ: v.worldZ,
       buildings,
       garrison: emptyArmy(),
+      defensePlan: { ...DEFAULT_DEFENSE_PLAN },
       defenseRating: 110,
     };
     newSettlement.defenseRating = computeSettlementStats(
@@ -1640,22 +1752,54 @@ class MultiplayerClient {
     const uid = this.playerId;
     if (!uid) return;
     const army = this.armyDocs.find((a) => a.id === armyId);
-    if (!army || army.ownerPlayerId !== uid) return;
+    if (!army) return;
+    const target = this.settlementDocs.find((s) => s.id === army.targetSettlementId);
+    if (!target) return;
+
+    const isDefender = army.ownerPlayerId !== uid && target.ownerPlayerId === uid;
+    if (army.ownerPlayerId !== uid && !isDefender) return;
+
     const interp = interpolateArmy(army, Date.now());
     if (!interp.arrived) {
-      this.lastError = "Qo'shin hali nishonga yetib bormagan.";
+      this.lastError = isDefender
+        ? "Hujumchi qo'shin hali darvozaga yetib kelmagan — hozircha Mudofaa strategiyasini sozlang."
+        : "Qo'shin hali nishonga yetib bormagan.";
       this.emit();
       return;
     }
-    const target = this.settlementDocs.find((s) => s.id === army.targetSettlementId);
-    if (!target || target.ownerPlayerId === uid) {
+
+    if (isDefender) {
+      const attackerPlayer = this.playerDocs.find((p) => p.playerId === army.ownerPlayerId);
+      const myPlayer = this.playerDocs.find((p) => p.playerId === uid);
+      this.activeBattle = {
+        armyId: army.id,
+        role: 'defender',
+        originSettlementId: army.originSettlementId,
+        targetSettlementId: target.id,
+        isSiege: true,
+        playerUnits: { ...target.garrison },
+        enemyUnits: { ...army.units },
+        enemyCastleLevel: target.castleLevel,
+        enemyBuildings: target.buildings.map((b) => ({ ...b })),
+        enemyName: target.name,
+        enemyBannerColor: attackerPlayer?.bannerColor || '#9e2a2b',
+        playerBannerColor: myPlayer?.bannerColor || target.bannerColor,
+        defensePlan: sanitizeDefensePlan(target.defensePlan),
+      };
+      this.emit();
+      return;
+    }
+
+    if (target.ownerPlayerId === uid) {
       this.lastError = 'Bu qasr allaqachon sizga tegishli.';
       this.emit();
       return;
     }
 
+    const myPlayer = this.playerDocs.find((p) => p.playerId === uid);
     this.activeBattle = {
       armyId: army.id,
+      role: 'attacker',
       originSettlementId: army.originSettlementId,
       targetSettlementId: target.id,
       isSiege: true,
@@ -1665,6 +1809,8 @@ class MultiplayerClient {
       enemyBuildings: target.buildings.map((b) => ({ ...b })),
       enemyName: target.name,
       enemyBannerColor: target.bannerColor,
+      playerBannerColor: myPlayer?.bannerColor || '#c99432',
+      defensePlan: sanitizeDefensePlan(target.defensePlan),
     };
     this.emit();
   }
@@ -1680,17 +1826,112 @@ class MultiplayerClient {
     const target = this.settlementDocs.find((s) => s.id === battle.targetSettlementId);
     const origin = this.settlementDocs.find((s) => s.id === battle.originSettlementId);
     const surviving = sanitizeArmyCounts(result.survivingPlayerUnits);
+    const isDefender = battle.role === 'defender';
 
     const batch = writeBatch(db);
 
-    if (armyDoc && armyDoc.ownerPlayerId === ctx.uid && armyDoc.status !== 'completed') {
+    if (armyDoc && armyDoc.status !== 'completed') {
       batch.update(doc(db, 'rooms', ctx.roomCode, 'armies', armyDoc.id), {
         status: 'completed',
         updatedAt: serverTimestamp(),
       });
     }
 
-    if (result.victory) {
+    let postBattleWinnerId = '';
+
+    if (isDefender) {
+      if (result.victory) {
+        const loot: Partial<ResourceBundle> = {
+          food: result.loot.food || 120,
+          wood: result.loot.wood || 100,
+          stone: result.loot.stone || 80,
+          iron: result.loot.iron || 70,
+          gold: result.loot.gold || 180,
+          weapons: result.loot.weapons || 30,
+        };
+        const nextRes = sanitizeResourceBundle({
+          food: Math.min(ctx.storageCap, ctx.liveResources.food + (loot.food || 0)),
+          wood: Math.min(ctx.storageCap, ctx.liveResources.wood + (loot.wood || 0)),
+          stone: Math.min(ctx.storageCap, ctx.liveResources.stone + (loot.stone || 0)),
+          iron: Math.min(ctx.storageCap, ctx.liveResources.iron + (loot.iron || 0)),
+          gold: Math.min(ctx.storageCap, ctx.liveResources.gold + (loot.gold || 0)),
+          weapons: Math.min(ctx.storageCap, ctx.liveResources.weapons + (loot.weapons || 0)),
+        });
+        batch.update(doc(db, 'rooms', ctx.roomCode, 'players', ctx.uid), {
+          resources: nextRes,
+          resourcesUpdatedAtMs: Date.now(),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (target && target.ownerPlayerId === ctx.uid) {
+          const updatedBuildings = target.buildings.map((b) => {
+            if (result.destroyedBuildingIds.includes(b.id)) {
+              return sanitizeBuilding({ ...b, hp: 0, damaged: true, destroyed: true });
+            }
+            if (result.damagedBuildingIds.includes(b.id)) {
+              return sanitizeBuilding({
+                ...b,
+                hp: Math.max(80, Math.round(b.maxHp * 0.45)),
+                damaged: true,
+                destroyed: false,
+              });
+            }
+            return sanitizeBuilding(b);
+          });
+          const newDefense = computeSettlementStats({
+            ...toClientSettlement(target, ctx.uid),
+            buildings: updatedBuildings,
+          }).defenseRating;
+          batch.update(doc(db, 'rooms', ctx.roomCode, 'settlements', target.id), {
+            buildings: updatedBuildings,
+            garrison: surviving,
+            defenseRating: newDefense,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } else if (target && armyDoc) {
+        const attackerPlayer = this.playerDocs.find(
+          (p) => p.playerId === armyDoc.ownerPlayerId,
+        );
+        const updatedBuildings = target.buildings.map((b) => {
+          if (result.destroyedBuildingIds.includes(b.id)) {
+            return sanitizeBuilding({ ...b, hp: 0, damaged: true, destroyed: true });
+          }
+          if (result.damagedBuildingIds.includes(b.id)) {
+            return sanitizeBuilding({
+              ...b,
+              hp: Math.max(80, Math.round(b.maxHp * 0.35)),
+              damaged: true,
+              destroyed: false,
+            });
+          }
+          return sanitizeBuilding(b);
+        });
+        const newDefense = computeSettlementStats({
+          ...toClientSettlement(target, ctx.uid),
+          buildings: updatedBuildings,
+        }).defenseRating;
+
+        batch.update(doc(db, 'rooms', ctx.roomCode, 'settlements', target.id), {
+          ownerPlayerId: armyDoc.ownerPlayerId,
+          kingdomName: `${attackerPlayer?.name || armyDoc.ownerName} Saltanati`.slice(0, 64),
+          bannerColor: attackerPlayer?.bannerColor || battle.enemyBannerColor,
+          buildings: updatedBuildings,
+          garrison: sanitizeArmyCounts(result.survivingEnemyUnits || emptyArmy()),
+          defenseRating: newDefense,
+          updatedAt: serverTimestamp(),
+        });
+
+        const ownerIds = new Set(
+          this.settlementDocs.map((s) =>
+            s.id === target.id ? armyDoc.ownerPlayerId : s.ownerPlayerId,
+          ),
+        );
+        if (this.playerDocs.length >= 2 && ownerIds.size === 1) {
+          postBattleWinnerId = Array.from(ownerIds)[0];
+        }
+      }
+    } else if (result.victory) {
       const loot: Partial<ResourceBundle> = {
         food: result.loot.food || 180,
         wood: result.loot.wood || 150,
@@ -1742,6 +1983,13 @@ class MultiplayerClient {
           defenseRating: newDefense,
           updatedAt: serverTimestamp(),
         });
+
+        const ownerIds = new Set(
+          this.settlementDocs.map((s) => (s.id === target.id ? ctx.uid : s.ownerPlayerId)),
+        );
+        if (this.playerDocs.length >= 2 && ownerIds.size === 1) {
+          postBattleWinnerId = Array.from(ownerIds)[0];
+        }
       }
     } else {
       if (origin && origin.ownerPlayerId === ctx.uid && totalSoldiers(surviving) > 0) {
@@ -1785,6 +2033,15 @@ class MultiplayerClient {
           updatedAt: serverTimestamp(),
         });
       }
+    }
+
+    if (postBattleWinnerId && this.roomDoc && !this.roomDoc.winnerId && this.roomDoc.started) {
+      const winnerPlayer = this.playerDocs.find((p) => p.playerId === postBattleWinnerId);
+      batch.update(doc(db, 'rooms', ctx.roomCode), {
+        winnerId: postBattleWinnerId,
+        winnerName: (winnerPlayer?.name || 'Sarkarda').slice(0, 24),
+        updatedAt: serverTimestamp(),
+      });
     }
 
     batch.commit().catch((err) => {

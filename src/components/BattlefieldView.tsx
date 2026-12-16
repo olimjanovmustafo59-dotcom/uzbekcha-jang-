@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { UNIT_DEFS, emptyArmy } from '../game/data';
+import { DEFAULT_DEFENSE_PLAN, UNIT_DEFS, emptyArmy } from '../game/data';
 import {
   ActiveBattleContext,
   ArmyCounts,
   BattleBattalionConfig,
   BattleResultSummary,
+  DefensePlan,
   FormationSlot,
   UnitOrder,
   UnitType,
@@ -34,6 +35,7 @@ import {
   Plus,
   RotateCcw,
   RotateCw,
+  Shield,
 } from 'lucide-react';
 
 interface BattlefieldViewProps {
@@ -49,6 +51,14 @@ const SLOT_COORDS: Record<FormationSlot, { x: number; z: number; label: string }
   left_flank: { x: -25, z: 26, label: 'Chap Qanot' },
   right_flank: { x: 25, z: 26, label: "O'ng Qanot" },
   rear: { x: 0, z: 43, label: 'Zaxira va Qamal' },
+};
+
+const DEFENDER_SLOT_COORDS: Record<FormationSlot, { x: number; z: number; label: string }> = {
+  front: { x: 0, z: -10, label: 'Darvoza Oldi' },
+  back: { x: 0, z: -21, label: 'Devor Orqasi' },
+  left_flank: { x: -16, z: -13, label: 'Chap Darvoza' },
+  right_flank: { x: 16, z: -13, label: "O'ng Darvoza" },
+  rear: { x: 0, z: -30, label: 'Ichki Qasr' },
 };
 
 const ORDER_LABELS: Record<UnitOrder, string> = {
@@ -72,10 +82,107 @@ const ALL_UNIT_TYPES: UnitType[] = [
   'catapult',
 ];
 
-function buildInitialBattalions(units: ArmyCounts): BattleBattalionConfig[] {
+function buildInitialBattalions(
+  units: ArmyCounts,
+  forSide: 'south_attacker' | 'north_defender' = 'south_attacker',
+  defensePlan?: DefensePlan,
+): BattleBattalionConfig[] {
   const result: BattleBattalionConfig[] = [];
   const frontTypes: UnitType[] = ['shield_warrior', 'swordsman', 'spearman', 'heavy_infantry'];
   const backTypes: UnitType[] = ['archer', 'crossbowman'];
+
+  if (forSide === 'north_defender') {
+    const plan = defensePlan || DEFAULT_DEFENSE_PLAN;
+    const isSortie = plan.posture === 'sally_sortie';
+    const frontOrder: UnitOrder = isSortie ? 'advance' : 'defend';
+    const frontZ = plan.posture === 'citadel_stand' ? -20 : -11;
+
+    const activeFront = frontTypes.filter((u) => (units[u] || 0) > 0);
+    activeFront.forEach((u, i) => {
+      const offset = (i - (activeFront.length - 1) / 2) * 8;
+      result.push({
+        id: `bat_${u}`,
+        unitType: u,
+        count: units[u],
+        slot: 'front',
+        x: offset,
+        z: frontZ,
+        facing: Math.PI,
+        order: frontOrder,
+      });
+    });
+
+    const activeBack = backTypes.filter((u) => (units[u] || 0) > 0);
+    activeBack.forEach((u, i) => {
+      const offset = (i - (activeBack.length - 1) / 2) * 10;
+      result.push({
+        id: `bat_${u}`,
+        unitType: u,
+        count: units[u],
+        slot: 'back',
+        x: offset,
+        z: -21,
+        facing: Math.PI,
+        order: 'volley',
+      });
+    });
+
+    if ((units.cavalry || 0) > 0) {
+      const totalCav = units.cavalry;
+      const leftCav = Math.ceil(totalCav / 2);
+      const rightCav = totalCav - leftCav;
+      if (leftCav > 0) {
+        result.push({
+          id: 'bat_cav_left',
+          unitType: 'cavalry',
+          count: leftCav,
+          slot: 'left_flank',
+          x: -16,
+          z: -13,
+          facing: Math.PI - 0.25,
+          order: isSortie ? 'flank' : 'hold',
+        });
+      }
+      if (rightCav > 0) {
+        result.push({
+          id: 'bat_cav_right',
+          unitType: 'cavalry',
+          count: rightCav,
+          slot: 'right_flank',
+          x: 16,
+          z: -13,
+          facing: Math.PI + 0.25,
+          order: isSortie ? 'flank' : 'hold',
+        });
+      }
+    }
+
+    if ((units.catapult || 0) > 0) {
+      result.push({
+        id: 'bat_catapult',
+        unitType: 'catapult',
+        count: units.catapult,
+        slot: 'rear',
+        x: 0,
+        z: -33,
+        facing: Math.PI,
+        order: 'volley',
+      });
+    }
+    if ((units.ram || 0) > 0) {
+      result.push({
+        id: 'bat_ram',
+        unitType: 'ram',
+        count: units.ram,
+        slot: 'rear',
+        x: -7,
+        z: -29,
+        facing: Math.PI,
+        order: 'hold',
+      });
+    }
+    return result;
+  }
 
   const activeFront = frontTypes.filter((u) => (units[u] || 0) > 0);
   activeFront.forEach((u, i) => {
@@ -293,12 +400,25 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
     [battle.enemyBuildings],
   );
 
+  const isDefenderRole = battle.role === 'defender';
+  const activeSlotCoords = isDefenderRole ? DEFENDER_SLOT_COORDS : SLOT_COORDS;
+  const activeDefensePlan = battle.defensePlan || DEFAULT_DEFENSE_PLAN;
+
   const [phase, setPhase] = useState<'deploy' | 'fighting' | 'ended'>('deploy');
   const [battalions, setBattalions] = useState<BattleBattalionConfig[]>(() =>
-    buildInitialBattalions(battle.playerUnits),
+    buildInitialBattalions(
+      battle.playerUnits,
+      isDefenderRole ? 'north_defender' : 'south_attacker',
+      battle.defensePlan,
+    ),
   );
   const [selectedBattalionId, setSelectedBattalionId] = useState<string | null>(
-    () => buildInitialBattalions(battle.playerUnits)[0]?.id || null,
+    () =>
+      buildInitialBattalions(
+        battle.playerUnits,
+        isDefenderRole ? 'north_defender' : 'south_attacker',
+        battle.defensePlan,
+      )[0]?.id || null,
   );
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [touchMode, setTouchMode] = useState<'pan' | 'rotate'>('pan');
@@ -343,6 +463,16 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
     const container = mountRef.current;
     if (!container) return;
 
+    const defenderMode = battleRef.current.role === 'defender';
+    const defPlan = battleRef.current.defensePlan || DEFAULT_DEFENSE_PLAN;
+    const fortressColor = defenderMode
+      ? battleRef.current.playerBannerColor || '#c99432'
+      : battleRef.current.enemyBannerColor;
+    const playerArmyColor = defenderMode
+      ? battleRef.current.playerBannerColor || '#c99432'
+      : battleRef.current.playerBannerColor || '#c99432';
+    const oppArmyColor = battleRef.current.enemyBannerColor;
+
     const rig = createThreeStudioRig(container, {
       skyColor: 0xa6bccd,
       fogNear: 95,
@@ -354,7 +484,11 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
     const { renderer, scene, camera, isSoftwareGl } = rig;
 
     // Elevated Total War RTS strategic camera with mobile-friendly 1-finger pan
-    camera.position.set(0, 44, 66);
+    if (defenderMode) {
+      camera.position.set(0, 42, -62);
+    } else {
+      camera.position.set(0, 44, 66);
+    }
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.08;
@@ -369,7 +503,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
     controls.minPolarAngle = 0.16;
     controls.minDistance = 8;
     controls.maxDistance = 135;
-    controls.target.set(0, 1.5, 6);
+    controls.target.set(0, 1.5, defenderMode ? -4 : 6);
 
     const textures = createProceduralTextures(renderer);
     const mats = createMaterialBank(textures);
@@ -487,7 +621,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       });
     }
 
-    // 2. Build Enemy 3D Castle Fortress (Walls, Watchtowers, Gatehouse, Inner Keep)
+    // 2. Build 3D Castle Fortress (Walls, Watchtowers, Gatehouse, Inner Keep)
     const castleGroup = new THREE.Group();
     scene.add(castleGroup);
     const simStructures: SimStructure[] = [];
@@ -500,7 +634,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       const mesh = buildStructureMesh(
         b.type,
         b.level,
-        battleRef.current.enemyBannerColor,
+        fortressColor,
         mats,
         { damaged: b.damaged, destroyed: b.destroyed },
       );
@@ -534,20 +668,57 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       }
     }
 
+    // 2b. Defensive Traps Visuals (Spike Traps & Boiling Oil Cauldrons)
+    if (defPlan.spikeTraps) {
+      const spikeGeo = new THREE.ConeGeometry(0.14, 1.35, 5);
+      for (let row = 0; row < 2; row++) {
+        for (let sx = -7.5; sx <= 7.5; sx += 1.5) {
+          const sz = -11.2 - row * 1.4;
+          const stake = new THREE.Mesh(spikeGeo, mats.wood);
+          const gy = battlefieldGroundHeight(sx, sz);
+          stake.position.set(sx, gy + 0.45, sz);
+          stake.rotation.x = 0.38;
+          stake.rotation.z = ((sx + row) % 2 === 0 ? 1 : -1) * 0.14;
+          castleGroup.add(stake);
+        }
+      }
+    }
+    if (defPlan.boilingOil) {
+      const potGeo = new THREE.CylinderGeometry(0.55, 0.42, 0.75, 8);
+      for (const ox of [-1.7, 1.7]) {
+        const pot = new THREE.Mesh(potGeo, mats.iron);
+        pot.position.set(ox, battlefieldGroundHeight(ox, -17.5) + 5.2, -17.5);
+        const ember = new THREE.Mesh(
+          new THREE.SphereGeometry(0.36, 6, 6),
+          mats.forgeGlow,
+        );
+        ember.position.y = 0.25;
+        pot.add(ember);
+        castleGroup.add(pot);
+      }
+    }
+
     // 3. Deployment Zone Marker & Selection Ring + Direction Arrow
-    const deployZoneGeo = new THREE.RingGeometry(0.1, 1, 4);
     const deployBoxMat = new THREE.LineBasicMaterial({
       color: 0xd4a44a,
       transparent: true,
       opacity: 0.45,
     });
-    const deployPts = [
-      new THREE.Vector3(-36, 0.14, 12),
-      new THREE.Vector3(36, 0.14, 12),
-      new THREE.Vector3(36, 0.14, 50),
-      new THREE.Vector3(-36, 0.14, 50),
-      new THREE.Vector3(-36, 0.14, 12),
-    ];
+    const deployPts = defenderMode
+      ? [
+          new THREE.Vector3(-26, 0.18, -35),
+          new THREE.Vector3(26, 0.18, -35),
+          new THREE.Vector3(26, 0.18, -6),
+          new THREE.Vector3(-26, 0.18, -6),
+          new THREE.Vector3(-26, 0.18, -35),
+        ]
+      : [
+          new THREE.Vector3(-36, 0.14, 12),
+          new THREE.Vector3(36, 0.14, 12),
+          new THREE.Vector3(36, 0.14, 50),
+          new THREE.Vector3(-36, 0.14, 50),
+          new THREE.Vector3(-36, 0.14, 12),
+        ];
     const deployOutline = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints(deployPts),
       deployBoxMat,
@@ -666,158 +837,158 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       }
     };
 
-    const spawnEnemyGarrison = () => {
+    const spawnEnemyForce = () => {
       enemySoldiers = [];
       const eu = battleRef.current.enemyUnits;
-      const enemyConfigs: BattleBattalionConfig[] = [];
 
-      // Place enemy archers on watchtowers / wall line
-      const towerPositions = simStructures.filter(
-        (s) => (s.type === 'tower' || s.type === 'wall') && !s.destroyed,
-      );
+      if (defenderMode) {
+        // Enemy attacks from South toward YOUR castle!
+        const attackerConfigs = buildInitialBattalions(eu, 'south_attacker');
+        spawnBattalionModels(attackerConfigs, 'enemy', oppArmyColor, enemySoldiers);
+      } else {
+        const enemyConfigs: BattleBattalionConfig[] = [];
+        const towerPositions = simStructures.filter(
+          (s) => (s.type === 'tower' || s.type === 'wall') && !s.destroyed,
+        );
 
-      if ((eu.archer || 0) > 0) {
-        const wallArchers = Math.min(eu.archer, Math.max(4, towerPositions.length * 2));
-        const courtyardArchers = eu.archer - wallArchers;
-        for (let i = 0; i < wallArchers; i++) {
-          const st = towerPositions[i % Math.max(1, towerPositions.length)];
-          const wx = st ? st.x + ((i % 2) - 0.5) * 1.4 : (i - 3) * 3;
-          const wz = st ? st.z : -13;
-          const refs = buildSoldierModel('archer', battleRef.current.enemyBannerColor, mats, 1.0);
-          const wallY = st?.type === 'tower' ? 6.2 : 3.9;
-          refs.root.position.set(wx, wallY, wz);
-          refs.root.rotation.y = Math.PI; // face South toward player
-          soldiersGroup.add(refs.root);
-          enemySoldiers.push({
-            id: `e_wall_arch_${i}`,
-            battalionId: 'e_archers',
-            side: 'enemy',
-            unitType: 'archer',
-            refs,
-            x: wx,
-            z: wz,
-            facing: Math.PI,
-            hp: UNIT_DEFS.archer.hp,
-            maxHp: UNIT_DEFS.archer.hp,
-            attackCooldown: Math.random() * 0.8,
-            alive: true,
-            fallProgress: 0,
-            retreating: false,
-            onWall: true,
-            wallY,
-            animSeed: Math.random() * Math.PI * 2,
-            stridePhase: 0,
-            attackAnim: 0,
-            kbX: 0,
-            kbZ: 0,
-          });
+        if ((eu.archer || 0) > 0) {
+          const wallArchers = Math.min(eu.archer, Math.max(4, towerPositions.length * 2));
+          const courtyardArchers = eu.archer - wallArchers;
+          for (let i = 0; i < wallArchers; i++) {
+            const st = towerPositions[i % Math.max(1, towerPositions.length)];
+            const wx = st ? st.x + ((i % 2) - 0.5) * 1.4 : (i - 3) * 3;
+            const wz = st ? st.z : -13;
+            const refs = buildSoldierModel('archer', oppArmyColor, mats, 1.0);
+            const wallY = st?.type === 'tower' ? 6.2 : 3.9;
+            refs.root.position.set(wx, wallY, wz);
+            refs.root.rotation.y = Math.PI;
+            soldiersGroup.add(refs.root);
+            enemySoldiers.push({
+              id: `e_wall_arch_${i}`,
+              battalionId: 'e_archers',
+              side: 'enemy',
+              unitType: 'archer',
+              refs,
+              x: wx,
+              z: wz,
+              facing: Math.PI,
+              hp: UNIT_DEFS.archer.hp,
+              maxHp: UNIT_DEFS.archer.hp,
+              attackCooldown: Math.random() * 0.8,
+              alive: true,
+              fallProgress: 0,
+              retreating: false,
+              onWall: true,
+              wallY,
+              animSeed: Math.random() * Math.PI * 2,
+              stridePhase: 0,
+              attackAnim: 0,
+              kbX: 0,
+              kbZ: 0,
+            });
+          }
+          if (courtyardArchers > 0) {
+            enemyConfigs.push({
+              id: 'e_arch',
+              unitType: 'archer',
+              count: courtyardArchers,
+              slot: 'back',
+              x: -5,
+              z: -19,
+              facing: Math.PI,
+              order: 'volley',
+            });
+          }
         }
-        if (courtyardArchers > 0) {
+        if ((eu.crossbowman || 0) > 0) {
           enemyConfigs.push({
-            id: 'e_arch',
-            unitType: 'archer',
-            count: courtyardArchers,
+            id: 'e_xbow',
+            unitType: 'crossbowman',
+            count: eu.crossbowman,
             slot: 'back',
-            x: -5,
+            x: 6,
             z: -19,
             facing: Math.PI,
             order: 'volley',
           });
         }
-      }
-      if ((eu.crossbowman || 0) > 0) {
-        enemyConfigs.push({
-          id: 'e_xbow',
-          unitType: 'crossbowman',
-          count: eu.crossbowman,
-          slot: 'back',
-          x: 6,
-          z: -19,
-          facing: Math.PI,
-          order: 'volley',
-        });
-      }
-      if ((eu.shield_warrior || 0) > 0) {
-        enemyConfigs.push({
-          id: 'e_shield',
-          unitType: 'shield_warrior',
-          count: eu.shield_warrior,
-          slot: 'front',
-          x: 0,
-          z: -7, // defending outside/inside gate
-          facing: Math.PI,
-          order: 'hold',
-        });
-      }
-      if ((eu.swordsman || 0) > 0) {
-        enemyConfigs.push({
-          id: 'e_sword',
-          unitType: 'swordsman',
-          count: eu.swordsman,
-          slot: 'front',
-          x: -7,
-          z: -8,
-          facing: Math.PI,
-          order: 'hold',
-        });
-      }
-      if ((eu.spearman || 0) > 0) {
-        enemyConfigs.push({
-          id: 'e_spear',
-          unitType: 'spearman',
-          count: eu.spearman,
-          slot: 'front',
-          x: 7,
-          z: -8,
-          facing: Math.PI,
-          order: 'hold',
-        });
-      }
-      if ((eu.heavy_infantry || 0) > 0) {
-        enemyConfigs.push({
-          id: 'e_heavy',
-          unitType: 'heavy_infantry',
-          count: eu.heavy_infantry,
-          slot: 'rear',
-          x: 0,
-          z: -21,
-          facing: Math.PI,
-          order: 'defend',
-        });
-      }
-      if ((eu.cavalry || 0) > 0) {
-        enemyConfigs.push({
-          id: 'e_cav',
-          unitType: 'cavalry',
-          count: eu.cavalry,
-          slot: 'right_flank',
-          x: 20,
-          z: -15,
-          facing: Math.PI,
-          order: 'flank',
-        });
-      }
-      if ((eu.catapult || 0) > 0) {
-        enemyConfigs.push({
-          id: 'e_cat',
-          unitType: 'catapult',
-          count: eu.catapult,
-          slot: 'rear',
-          x: 0,
-          z: -34,
-          facing: Math.PI,
-          order: 'volley',
-        });
+        const isSortie = defPlan.posture === 'sally_sortie';
+        if ((eu.shield_warrior || 0) > 0) {
+          enemyConfigs.push({
+            id: 'e_shield',
+            unitType: 'shield_warrior',
+            count: eu.shield_warrior,
+            slot: 'front',
+            x: 0,
+            z: defPlan.posture === 'citadel_stand' ? -19 : -7,
+            facing: Math.PI,
+            order: isSortie ? 'advance' : 'defend',
+          });
+        }
+        if ((eu.swordsman || 0) > 0) {
+          enemyConfigs.push({
+            id: 'e_sword',
+            unitType: 'swordsman',
+            count: eu.swordsman,
+            slot: 'front',
+            x: -7,
+            z: defPlan.posture === 'citadel_stand' ? -19 : -8,
+            facing: Math.PI,
+            order: isSortie ? 'advance' : 'hold',
+          });
+        }
+        if ((eu.spearman || 0) > 0) {
+          enemyConfigs.push({
+            id: 'e_spear',
+            unitType: 'spearman',
+            count: eu.spearman,
+            slot: 'front',
+            x: 7,
+            z: defPlan.posture === 'citadel_stand' ? -19 : -8,
+            facing: Math.PI,
+            order: isSortie ? 'advance' : 'hold',
+          });
+        }
+        if ((eu.heavy_infantry || 0) > 0) {
+          enemyConfigs.push({
+            id: 'e_heavy',
+            unitType: 'heavy_infantry',
+            count: eu.heavy_infantry,
+            slot: 'rear',
+            x: 0,
+            z: -21,
+            facing: Math.PI,
+            order: 'defend',
+          });
+        }
+        if ((eu.cavalry || 0) > 0) {
+          enemyConfigs.push({
+            id: 'e_cav',
+            unitType: 'cavalry',
+            count: eu.cavalry,
+            slot: 'right_flank',
+            x: 20,
+            z: -15,
+            facing: Math.PI,
+            order: isSortie ? 'flank' : 'hold',
+          });
+        }
+        if ((eu.catapult || 0) > 0) {
+          enemyConfigs.push({
+            id: 'e_cat',
+            unitType: 'catapult',
+            count: eu.catapult,
+            slot: 'rear',
+            x: 0,
+            z: -34,
+            facing: Math.PI,
+            order: 'volley',
+          });
+        }
+
+        spawnBattalionModels(enemyConfigs, 'enemy', oppArmyColor, enemySoldiers);
       }
 
-      spawnBattalionModels(
-        enemyConfigs,
-        'enemy',
-        battleRef.current.enemyBannerColor,
-        enemySoldiers,
-      );
-
-      // Update initial counts
       const pCount = playerSoldiers.length;
       const eCount = enemySoldiers.length;
       setHudStats((prev) => ({
@@ -831,14 +1002,13 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
 
     const syncDeploymentMeshes = (configs: BattleBattalionConfig[]) => {
       if (phaseRef.current !== 'deploy') return;
-      // Clear previous soldiers
       while (soldiersGroup.children.length > 0) {
         soldiersGroup.remove(soldiersGroup.children[0]);
       }
       deploymentClickTargets.length = 0;
       playerSoldiers = [];
-      spawnBattalionModels(configs, 'player', '#c99432', playerSoldiers);
-      spawnEnemyGarrison();
+      spawnBattalionModels(configs, 'player', playerArmyColor, playerSoldiers);
+      spawnEnemyForce();
       updateSelectionVisual(selectedIdRef.current);
     };
 
@@ -856,7 +1026,6 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         dirArrow.rotation.y = cfg.facing;
         dirArrow.visible = true;
       } else {
-        // Compute live centroid of battalion
         const members = playerSoldiers.filter((s) => s.battalionId === id && s.alive);
         if (members.length === 0) {
           selRing.visible = false;
@@ -890,10 +1059,9 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
     let cameraPresetGoal: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
     const setCameraPreset = (preset: 'overview' | 'clash' | 'gate') => {
       if (preset === 'overview') {
-        cameraPresetGoal = {
-          pos: new THREE.Vector3(0, 52, 74),
-          target: new THREE.Vector3(0, 1.5, 4),
-        };
+        cameraPresetGoal = defenderMode
+          ? { pos: new THREE.Vector3(0, 46, -66), target: new THREE.Vector3(0, 1.5, -4) }
+          : { pos: new THREE.Vector3(0, 52, 74), target: new THREE.Vector3(0, 1.5, 4) };
       } else if (preset === 'clash') {
         cameraPresetGoal = {
           pos: new THREE.Vector3(-22, 16, 22),
@@ -901,8 +1069,8 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         };
       } else {
         cameraPresetGoal = {
-          pos: new THREE.Vector3(14, 15, 12),
-          target: new THREE.Vector3(0, 3, -11),
+          pos: new THREE.Vector3(14, 15, defenderMode ? -28 : 12),
+          target: new THREE.Vector3(0, 3, -15),
         };
       }
     };
@@ -985,8 +1153,8 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       updateMouse(e);
       raycaster.setFromCamera(pointer, camera);
       if (raycaster.ray.intersectPlane(groundPlane, hitPoint)) {
-        const clampedX = Math.max(-34, Math.min(34, hitPoint.x));
-        const clampedZ = Math.max(13, Math.min(48, hitPoint.z));
+        const clampedX = Math.max(defenderMode ? -24 : -34, Math.min(defenderMode ? 24 : 34, hitPoint.x));
+        const clampedZ = Math.max(defenderMode ? -33 : 13, Math.min(defenderMode ? -7 : 48, hitPoint.z));
         setBattalions((prev) =>
           prev.map((b) =>
             b.id === draggingBattalionId ? { ...b, x: clampedX, z: clampedZ } : b,
@@ -1019,10 +1187,12 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         if (hits.length > 0) {
           setSelectedBattalionId(hits[0].object.userData.battalionId as string);
         } else if (selectedIdRef.current && raycaster.ray.intersectPlane(groundPlane, hitPoint)) {
-          // Click deployment terrain to reposition selected formation
-          if (Math.abs(hitPoint.x) <= 36 && hitPoint.z >= 12 && hitPoint.z <= 50) {
-            const clampedX = Math.max(-34, Math.min(34, hitPoint.x));
-            const clampedZ = Math.max(13, Math.min(48, hitPoint.z));
+          const zMin = defenderMode ? -35 : 12;
+          const zMax = defenderMode ? -6 : 50;
+          const xMax = defenderMode ? 26 : 36;
+          if (Math.abs(hitPoint.x) <= xMax && hitPoint.z >= zMin && hitPoint.z <= zMax) {
+            const clampedX = Math.max(-xMax + 2, Math.min(xMax - 2, hitPoint.x));
+            const clampedZ = Math.max(zMin + 1, Math.min(zMax - 1, hitPoint.z));
             setBattalions((prev) =>
               prev.map((b) =>
                 b.id === selectedIdRef.current ? { ...b, x: clampedX, z: clampedZ } : b,
@@ -1163,7 +1333,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
     let isTimeout = false;
     let disposed = false;
     let hudSyncAccum = 0;
-    let fogPaintAccum = 0.2;
+    let boilingOilCooldown = 1.5;
     let soundCooldown = 0;
     let battleEndedFlag = false;
 
@@ -1181,7 +1351,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       const ruined = buildStructureMesh(
         st.type,
         1,
-        battleRef.current.enemyBannerColor,
+        fortressColor,
         mats,
         { destroyed: true },
       );
@@ -1200,7 +1370,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       const cracked = buildStructureMesh(
         st.type,
         st.level,
-        battleRef.current.enemyBannerColor,
+        fortressColor,
         mats,
         { damaged: true },
       );
@@ -1234,7 +1404,14 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
           survivors[s.unitType] = (survivors[s.unitType] || 0) + 1;
         }
       }
-      const eAlive = enemySoldiers.filter((s) => s.alive).length;
+      const enemySurvivorsMap = emptyArmy();
+      let eAlive = 0;
+      for (const s of enemySoldiers) {
+        if (s.alive) {
+          eAlive++;
+          enemySurvivorsMap[s.unitType] = (enemySurvivorsMap[s.unitType] || 0) + 1;
+        }
+      }
 
       const damagedIds: string[] = [];
       const destroyedIds: string[] = [];
@@ -1245,6 +1422,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
 
       const summary: BattleResultSummary = {
         victory,
+        role: battleRef.current.role || 'attacker',
         targetSettlementId: battleRef.current.targetSettlementId,
         targetName: battleRef.current.enemyName,
         playerInitial: playerSoldiers.length,
@@ -1252,6 +1430,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         enemyInitial: enemySoldiers.length,
         enemySurvivors: eAlive,
         survivingPlayerUnits: survivors,
+        survivingEnemyUnits: enemySurvivorsMap,
         damagedBuildingIds: damagedIds,
         destroyedBuildingIds: destroyedIds,
         loot: victory
@@ -1264,7 +1443,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
               weapons: 35 + battleRef.current.enemyCastleLevel * 15,
             }
           : {},
-        conquered: victory,
+        conquered: !defenderMode && victory,
       };
       setBattleOutcome(summary);
     };
@@ -1328,22 +1507,57 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         const gateStruct = simStructures.find((s) => s.type === 'gate');
         const keepStruct = simStructures.find((s) => s.type === 'keep');
 
-        // Morale check: severely outnumbered ground enemies retreat toward keep
+        // Morale check: severely outnumbered ground enemies retreat toward their side
         if (aliveEnemies.length > 0 && aliveEnemies.length <= Math.max(2, enemySoldiers.length * 0.16) && alivePlayers.length > aliveEnemies.length * 2.5) {
           for (const e of aliveEnemies) {
             if (!e.onWall) e.retreating = true;
           }
         }
 
+        // Defense Traps Runtime: Boiling Oil Cauldron Splashes & Spike Traps
+        const attackersList = defenderMode ? enemySoldiers : playerSoldiers;
+        if (defPlan.spikeTraps) {
+          for (const att of attackersList) {
+            if (!att.alive || att.onWall) continue;
+            if (Math.abs(att.x) <= 8.8 && att.z >= -13.5 && att.z <= -9.8) {
+              att.hp -= 12 * dt;
+              if (att.hp <= 0) att.alive = false;
+            }
+          }
+        }
+        if (defPlan.boilingOil && (!gateStruct || !gateStruct.destroyed)) {
+          boilingOilCooldown = Math.max(0, boilingOilCooldown - dt);
+          if (boilingOilCooldown <= 0) {
+            const nearGate = attackersList.some(
+              (att) => att.alive && Math.abs(att.x) <= 5.5 && att.z >= -20 && att.z <= -10,
+            );
+            if (nearGate) {
+              boilingOilCooldown = 4.2;
+              spawnDebrisBurst(0, 1.5, -14.8, 12, true);
+              for (const att of attackersList) {
+                if (!att.alive) continue;
+                const gd = Math.hypot(att.x, att.z + 14.8);
+                if (gd < 5.5) {
+                  att.hp -= 36 * (1 - gd / 6.0);
+                  if (att.hp <= 0) att.alive = false;
+                }
+              }
+            }
+          }
+        }
+
         const updateArmySide = (
           actors: SimSoldier[],
           opponents: SimSoldier[],
-          isPlayer: boolean,
+          isPlayerControlled: boolean,
         ) => {
+          const isCastleDefenderSide =
+            (defenderMode && isPlayerControlled) || (!defenderMode && !isPlayerControlled);
+          const isFortressAttackerSide = !isCastleDefenderSide;
+
           for (let i = 0; i < actors.length; i++) {
             const s = actors[i];
 
-            // Dying fall animation
             if (!s.alive) {
               if (s.fallProgress < 1) {
                 s.fallProgress = Math.min(1, s.fallProgress + dt * 3.2);
@@ -1362,10 +1576,9 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
             const uDef = UNIT_DEFS[s.unitType];
             const orderInfo = battalionOrders.get(s.battalionId) || { order: 'advance' as UnitOrder };
 
-            // Retreating enemy behavior
             if (s.retreating) {
               const rx = 0 - s.x;
-              const rz = -34 - s.z;
+              const rz = (defenderMode ? 48 : -34) - s.z;
               const rDist = Math.hypot(rx, rz);
               if (rDist > 2) {
                 const vx = (rx / rDist) * uDef.speed * 1.15;
@@ -1382,25 +1595,40 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
               continue;
             }
 
-            // Find nearest living opponent (distance-squared avoids excess sqrt calls)
+            // Target selection honoring Defender Target Priority when applicable
             let nearestOpp: SimSoldier | null = null;
             let nearestOppDistSq = Infinity;
+            let bestScore = Infinity;
             for (let j = 0; j < opponents.length; j++) {
               const o = opponents[j];
               if (!o.alive) continue;
               const dx = o.x - s.x;
               const dz = o.z - s.z;
               const dSq = dx * dx + dz * dz;
-              if (dSq < nearestOppDistSq) {
+              let score = dSq;
+              if (isCastleDefenderSide) {
+                if (
+                  defPlan.targetPriority === 'siege_first' &&
+                  (o.unitType === 'ram' || o.unitType === 'catapult')
+                ) {
+                  score *= 0.25;
+                } else if (
+                  defPlan.targetPriority === 'ranged_first' &&
+                  (o.unitType === 'archer' || o.unitType === 'crossbowman')
+                ) {
+                  score *= 0.38;
+                }
+              }
+              if (score < bestScore) {
+                bestScore = score;
                 nearestOppDistSq = dSq;
                 nearestOpp = o;
               }
             }
             const nearestOppDist = nearestOpp ? Math.sqrt(nearestOppDistSq) : Infinity;
 
-            // Find nearest standing enemy fortification (gate/wall/tower/keep) for siege or blocked path
             let targetStruct: SimStructure | null = null;
-            if (isPlayer) {
+            if (isFortressAttackerSide) {
               if (s.unitType === 'ram') {
                 targetStruct =
                   (gateStruct && !gateStruct.destroyed ? gateStruct : null) ||
@@ -1422,13 +1650,15 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
               }
             }
 
-            // Wall-stationed archers stay elevated and fire volleys
             if (s.onWall) {
               if (nearestOpp && nearestOppDist <= uDef.range + 4) {
                 s.facing = Math.atan2(-(nearestOpp.x - s.x), -(nearestOpp.z - s.z));
                 s.refs.root.rotation.y = s.facing;
                 if (s.attackCooldown <= 0) {
-                  s.attackCooldown = 1.65 + Math.random() * 0.5;
+                  const volleyMult =
+                    (defPlan.posture === 'wall_volley' ? 0.72 : 1.0) *
+                    (defPlan.arrowVolleys ? 0.82 : 1.0);
+                  s.attackCooldown = (1.6 + Math.random() * 0.45) * volleyMult;
                   s.attackAnim = 1.0;
                   spawnProjectile(
                     s.x,
@@ -1437,16 +1667,15 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                     nearestOpp.x + (Math.random() - 0.5) * 1.4,
                     battlefieldGroundHeight(nearestOpp.x, nearestOpp.z) + 1.0,
                     nearestOpp.z + (Math.random() - 0.5) * 1.4,
-                    uDef.attack * 0.85,
+                    uDef.attack * (defPlan.arrowVolleys ? 1.1 : 0.85),
                     false,
-                    'player',
+                    isPlayerControlled ? 'enemy' : 'player',
                   );
                 }
               }
               continue;
             }
 
-            // Determine combat/movement goal
             let moveX: number | null = null;
             let moveZ: number | null = null;
             let engageSoldier = false;
@@ -1461,8 +1690,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
             }
 
             if (moveX === null) {
-              if (uDef.role === 'siege') {
-                // Rams & Catapults ALWAYS prioritize enemy castle structures first!
+              if (uDef.role === 'siege' && isFortressAttackerSide) {
                 if (targetStruct) {
                   const stDist = Math.hypot(targetStruct.x - s.x, targetStruct.z - s.z);
                   if (stDist <= uDef.range + targetStruct.radius) {
@@ -1485,12 +1713,14 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                   moveX = targetStruct.x;
                   moveZ = targetStruct.z;
                 }
-              } else if (
-                orderInfo.order === 'hold' ||
-                orderInfo.order === 'defend'
-              ) {
-                if (nearestOpp && nearestOppDist <= (uDef.role === 'ranged' ? uDef.range : 5.5)) {
-                  engageSoldier = true;
+              } else if (orderInfo.order === 'hold' || orderInfo.order === 'defend') {
+                if (nearestOpp && nearestOppDist <= (uDef.role === 'ranged' ? uDef.range : 6.0)) {
+                  if (uDef.role === 'ranged' || nearestOppDist <= uDef.range) {
+                    engageSoldier = true;
+                  } else {
+                    moveX = nearestOpp.x;
+                    moveZ = nearestOpp.z;
+                  }
                 }
               } else if (uDef.role === 'ranged' || orderInfo.order === 'volley') {
                 if (nearestOpp && nearestOppDist <= uDef.range) {
@@ -1500,16 +1730,10 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                   moveZ = nearestOpp.z;
                 }
               } else {
-                // Melee & Cavalry
-                if (orderInfo.order === 'flank' && s.z > 0 && (!nearestOpp || nearestOppDist > 12)) {
-                  const flankSide = s.x < 0 ? -30 : 30;
-                  if (Math.abs(s.x) < 22 && s.z > 4) {
-                    moveX = flankSide;
-                    moveZ = 2;
-                  } else if (nearestOpp) {
-                    moveX = nearestOpp.x;
-                    moveZ = nearestOpp.z;
-                  }
+                if (orderInfo.order === 'flank' && Math.abs(s.x) < 22 && (!nearestOpp || nearestOppDist > 12)) {
+                  const flankSide = s.x < 0 ? -28 : 28;
+                  moveX = flankSide;
+                  moveZ = isCastleDefenderSide ? -2 : 2;
                 } else if (nearestOpp && nearestOppDist <= uDef.range) {
                   engageSoldier = true;
                 } else if (
@@ -1521,7 +1745,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                   engageStruct = true;
                 } else if (nearestOpp) {
                   if (
-                    isPlayer &&
+                    isFortressAttackerSide &&
                     gateStruct &&
                     !gateStruct.destroyed &&
                     s.z > gateStruct.z + 2.5 &&
@@ -1541,17 +1765,26 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
               }
             }
 
-            // Execute Attack vs Movement
             if (engageSoldier && nearestOpp) {
               s.facing = Math.atan2(-(nearestOpp.x - s.x), -(nearestOpp.z - s.z));
               if (s.attackCooldown <= 0) {
                 s.attackAnim = 1.0;
                 if (uDef.role === 'ranged' || s.unitType === 'catapult') {
-                  s.attackCooldown = s.unitType === 'catapult' ? 2.8 : 1.5 + Math.random() * 0.4;
+                  const defRoF =
+                    isCastleDefenderSide && uDef.role === 'ranged'
+                      ? (defPlan.posture === 'wall_volley' ? 0.72 : 1.0) *
+                        (defPlan.arrowVolleys ? 0.82 : 1.0)
+                      : 1.0;
+                  s.attackCooldown =
+                    (s.unitType === 'catapult' ? 2.8 : 1.5 + Math.random() * 0.4) * defRoF;
                   if (soundCooldown <= 0) {
                     tacticalAudio.playBowRelease();
                     soundCooldown = 0.22;
                   }
+                  const arrowDmg =
+                    s.unitType === 'catapult'
+                      ? uDef.siegeDamage * 0.65
+                      : uDef.attack * (isCastleDefenderSide && defPlan.arrowVolleys ? 1.2 : 1.0);
                   spawnProjectile(
                     s.x,
                     battlefieldGroundHeight(s.x, s.z) + (s.unitType === 'catapult' ? 2.4 : 1.45),
@@ -1559,12 +1792,14 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                     nearestOpp.x + (Math.random() - 0.5) * 1.1,
                     battlefieldGroundHeight(nearestOpp.x, nearestOpp.z) + 0.9,
                     nearestOpp.z + (Math.random() - 0.5) * 1.1,
-                    s.unitType === 'catapult' ? uDef.siegeDamage * 0.65 : uDef.attack,
+                    arrowDmg,
                     s.unitType === 'catapult',
-                    isPlayer ? 'enemy' : 'player',
+                    isPlayerControlled ? 'enemy' : 'player',
                   );
                 } else {
-                  s.attackCooldown = 0.85 + Math.random() * 0.35;
+                  const sortieBonus =
+                    isCastleDefenderSide && defPlan.posture === 'sally_sortie' ? 0.85 : 1.0;
+                  s.attackCooldown = (0.85 + Math.random() * 0.35) * sortieBonus;
                   if (soundCooldown <= 0) {
                     tacticalAudio.playSwordClash();
                     soundCooldown = 0.16;
@@ -1574,10 +1809,19 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                     dmg *= 1.6;
                   }
                   const oppOrder = battalionOrders.get(nearestOpp.battalionId)?.order;
-                  const oppDef = UNIT_DEFS[nearestOpp.unitType].defense + (oppOrder === 'defend' ? 8 : 0);
+                  const oppIsDefender =
+                    (defenderMode && nearestOpp.side === 'player') ||
+                    (!defenderMode && nearestOpp.side === 'enemy');
+                  const citadelBonus =
+                    oppIsDefender && defPlan.posture === 'citadel_stand' && nearestOpp.z <= -8
+                      ? 12
+                      : 0;
+                  const oppDef =
+                    UNIT_DEFS[nearestOpp.unitType].defense +
+                    (oppOrder === 'defend' ? 8 : 0) +
+                    citadelBonus;
                   const finalDmg = Math.max(4, dmg - oppDef * 0.45);
                   nearestOpp.hp -= finalDmg;
-                  // Cavalry shock impact shoves infantry backward
                   if (s.unitType === 'cavalry' && !nearestOpp.onWall) {
                     const kdx = nearestOpp.x - s.x;
                     const kdz = nearestOpp.z - s.z;
@@ -1609,7 +1853,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                     targetStruct.z + (Math.random() - 0.5) * 0.9,
                     uDef.siegeDamage,
                     true,
-                    'enemy',
+                    isPlayerControlled ? 'enemy' : 'player',
                   );
                 } else {
                   s.attackCooldown = s.unitType === 'ram' ? 1.35 : 1.0;
@@ -1635,16 +1879,22 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
               const dz = moveZ - s.z;
               const dist = Math.hypot(dx, dz);
               if (dist > 0.3) {
-                const vx = (dx / dist) * uDef.speed;
-                const vz = (dz / dist) * uDef.speed;
+                const inSpikes =
+                  isFortressAttackerSide &&
+                  defPlan.spikeTraps &&
+                  Math.abs(s.x) <= 8.8 &&
+                  s.z >= -13.5 &&
+                  s.z <= -9.8;
+                const spdMult = inSpikes ? 0.58 : 1.0;
+                const vx = (dx / dist) * uDef.speed * spdMult;
+                const vz = (dz / dist) * uDef.speed * spdMult;
                 s.x += vx * dt;
                 s.z += vz * dt;
                 s.facing = Math.atan2(-vx, -vz);
-                s.stridePhase += dt * uDef.speed * 3.1;
+                s.stridePhase += dt * uDef.speed * spdMult * 3.1;
               }
             }
 
-            // Apply knockback physics decay
             if (Math.abs(s.kbX) > 0.02 || Math.abs(s.kbZ) > 0.02) {
               s.x += s.kbX * dt;
               s.z += s.kbZ * dt;
@@ -1653,7 +1903,6 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
               s.kbZ *= damp;
             }
 
-            // Gentle separation so soldiers don't stack on a single pixel
             for (let k = i + 1; k < Math.min(actors.length, i + 10); k++) {
               const other = actors[k];
               if (!other.alive || other.onWall) continue;
@@ -1670,7 +1919,6 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
               }
             }
 
-            // Update 3D soldier transform & limb animations
             const gy = battlefieldGroundHeight(s.x, s.z);
             s.refs.root.position.set(s.x, gy, s.z);
             s.refs.root.rotation.y = s.facing;
@@ -1690,7 +1938,6 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
             } else if (s.refs.catapultArm) {
               s.refs.catapultArm.rotation.x = -Math.sin(s.attackAnim * Math.PI) * 0.9;
             } else {
-              // Sword slash / shield raise
               s.refs.weaponArm.rotation.x = -Math.sin(s.attackAnim * Math.PI) * 1.45 - stride * 0.25;
               s.refs.shieldArm.rotation.x = orderInfo.order === 'defend' ? -0.65 : -0.2;
             }
@@ -1717,7 +1964,10 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
           }
 
           let directStructHit: SimStructure | null = null;
-          if (p.age > 0.14 && (p.isBoulder || p.targetSide === 'enemy')) {
+          const projectileFromAttacker =
+            (defenderMode && p.targetSide === 'player') ||
+            (!defenderMode && p.targetSide === 'enemy');
+          if (p.age > 0.14 && (p.isBoulder || projectileFromAttacker)) {
             for (let si = 0; si < simStructures.length; si++) {
               const st = simStructures[si];
               if (st.destroyed) continue;
@@ -1843,10 +2093,18 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
           });
           updateSelectionVisual(selectedIdRef.current);
 
-          if (pAlive === 0) {
-            finishBattle(false);
-          } else if (eAlive === 0 || (keepStruct && keepStruct.destroyed)) {
-            finishBattle(true);
+          if (defenderMode) {
+            if (pAlive === 0 || (keepStruct && keepStruct.destroyed)) {
+              finishBattle(false);
+            } else if (eAlive === 0) {
+              finishBattle(true);
+            }
+          } else {
+            if (pAlive === 0) {
+              finishBattle(false);
+            } else if (eAlive === 0 || (keepStruct && keepStruct.destroyed)) {
+              finishBattle(true);
+            }
           }
         }
       }
@@ -2012,7 +2270,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
   };
 
   const assignBattalionSlot = (id: string, slot: FormationSlot) => {
-    const pos = SLOT_COORDS[slot];
+    const pos = activeSlotCoords[slot];
     setBattalions((prev) =>
       prev.map((b) => (b.id === id ? { ...b, slot, x: pos.x, z: pos.z } : b)),
     );
@@ -2068,62 +2326,74 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         ))}
       </div>
 
-      {/* Top Battlefield Clash Bar */}
-      <div className="absolute top-16 left-1/2 -translate-x-1/2 z-20 flex items-center gap-4 bg-[#12161d]/95 border border-[#b49256]/45 rounded-lg px-5 py-2 shadow-2xl pointer-events-auto">
+      {/* Top Battlefield Clash Bar (compact & clean on mobile landscape) */}
+      <div className="absolute top-2 left-2 [@media(min-width:1024px)_and_(min-height:561px)]:top-16 [@media(min-width:1024px)_and_(min-height:561px)]:left-1/2 [@media(min-width:1024px)_and_(min-height:561px)]:-translate-x-1/2 z-20 flex items-center gap-2 sm:gap-4 bg-[#12161d]/92 border border-[#b49256]/45 rounded-lg px-2.5 py-1.5 sm:px-5 sm:py-2 shadow-2xl pointer-events-auto">
         <div className="text-right">
-          <div className="text-[10px] uppercase tracking-wider text-[#d4a44a] font-semibold">
-            Sizning Qo‘shin
+          <div className="text-[9px] sm:text-[10px] uppercase tracking-wider text-[#d4a44a] font-semibold">
+            {isDefenderRole ? 'Himoyachilar' : 'Qo‘shiningiz'}
           </div>
-          <div className="font-mono-num text-base font-bold text-[#f3ede0]">
-            {hudStats.playerAlive} / {hudStats.playerTotal}
+          <div className="font-mono-num text-xs sm:text-base font-bold text-[#f3ede0]">
+            {hudStats.playerAlive}/{hudStats.playerTotal}
           </div>
         </div>
 
-        <div className="h-8 w-px bg-white/15" />
+        <div className="h-6 sm:h-8 w-px bg-white/15" />
 
-        <div className="text-center min-w-[165px]">
-          <div className="font-display text-xs font-bold text-[#f3ede0]">
-            {battle.enemyName} Qamali
+        <div className="text-center min-w-[110px] sm:min-w-[165px]">
+          <div className="font-display text-[11px] sm:text-xs font-bold text-[#f3ede0] flex items-center justify-center gap-1">
+            {isDefenderRole && <Shield className="w-3 h-3 text-[#65c8f0]" />}
+            <span>
+              {battle.enemyName} {isDefenderRole ? 'Mudofaasi' : 'Qamali'}
+            </span>
           </div>
-          <div className="text-[11px] font-mono-num text-[#b8b0a0]">
+          <div className="text-[10px] sm:text-[11px] font-mono-num text-[#b8b0a0]">
             {phase === 'deploy'
-              ? 'Qo‘shinni Joylashtirish'
+              ? isDefenderRole
+                ? 'Mudofaa Safi'
+                : 'Qo‘shin Joylash'
               : phase === 'fighting'
-                ? `Jang · ${hudStats.battleClock}s · Darvoza ${hudStats.gateHpPct}%`
-                : 'Jang Yakunlandi'}
+                ? `${hudStats.battleClock}s · Darvoza ${hudStats.gateHpPct}%`
+                : 'Yakunlandi'}
           </div>
+          {(activeDefensePlan.spikeTraps || activeDefensePlan.boilingOil || activeDefensePlan.arrowVolleys) && (
+            <div className="hidden sm:flex items-center justify-center gap-1 mt-0.5 text-[9px] text-[#8fe29e]">
+              {activeDefensePlan.spikeTraps && <span>Xandaq</span>}
+              {activeDefensePlan.boilingOil && <span>· Moy</span>}
+              {activeDefensePlan.arrowVolleys && <span>· Zaxira O‘q</span>}
+            </div>
+          )}
         </div>
 
-        <div className="h-8 w-px bg-white/15" />
+        <div className="h-6 sm:h-8 w-px bg-white/15" />
 
         <div className="text-left">
-          <div className="text-[10px] uppercase tracking-wider text-[#d66a5c] font-semibold">
-            Himoyachilar
+          <div className="text-[9px] sm:text-[10px] uppercase tracking-wider text-[#d66a5c] font-semibold">
+            {isDefenderRole ? 'Bosqinchilar' : 'Himoyachilar'}
           </div>
-          <div className="font-mono-num text-base font-bold text-[#f3ede0]">
-            {hudStats.enemyAlive} / {hudStats.enemyTotal}
+          <div className="font-mono-num text-xs sm:text-base font-bold text-[#f3ede0]">
+            {hudStats.enemyAlive}/{hudStats.enemyTotal}
           </div>
         </div>
       </div>
 
-      {/* Camera Presets, Zoom & Retreat (Top-Right) */}
-      <div className="absolute top-16 right-4 z-20 flex flex-col items-end gap-1.5 pointer-events-auto">
-        <div className="bg-[#12161d]/95 border border-white/15 rounded-lg p-1.5 flex items-center gap-1">
+      {/* Camera Presets, Zoom & Retreat */}
+      <div className="absolute top-14 right-2 [@media(min-width:1024px)_and_(min-height:561px)]:top-16 [@media(min-width:1024px)_and_(min-height:561px)]:right-4 z-20 flex flex-col items-end gap-1 pointer-events-auto">
+        <div className="bg-[#12161d]/92 border border-white/15 rounded-lg p-1 flex items-center gap-1">
           <button
             onClick={() => sceneBridgeRef.current?.setCameraPreset('overview')}
-            className="px-2.5 py-1 rounded bg-[#1d232d] hover:bg-[#2a3342] text-[11px] text-[#e5dccb]"
+            className="px-2 py-1 rounded bg-[#1d232d] hover:bg-[#2a3342] text-[10px] sm:text-[11px] text-[#e5dccb]"
           >
             Umumiy
           </button>
           <button
             onClick={() => sceneBridgeRef.current?.setCameraPreset('clash')}
-            className="px-2.5 py-1 rounded bg-[#1d232d] hover:bg-[#2a3342] text-[11px] text-[#e5dccb]"
+            className="hidden sm:inline-block px-2 py-1 rounded bg-[#1d232d] hover:bg-[#2a3342] text-[11px] text-[#e5dccb]"
           >
             Oldingi Saf
           </button>
           <button
             onClick={() => sceneBridgeRef.current?.setCameraPreset('gate')}
-            className="px-2.5 py-1 rounded bg-[#1d232d] hover:bg-[#2a3342] text-[11px] text-[#e5dccb]"
+            className="px-2 py-1 rounded bg-[#1d232d] hover:bg-[#2a3342] text-[10px] sm:text-[11px] text-[#e5dccb]"
           >
             Darvoza
           </button>
@@ -2155,7 +2425,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         {phase === 'deploy' && (
           <button
             onClick={onRetreatToWorld}
-            className="px-3 py-1.5 rounded bg-[#1a2028]/95 border border-white/15 hover:border-white/30 text-xs text-[#cfc7b4]"
+            className="px-2.5 py-1 rounded bg-[#1a2028]/92 border border-white/15 hover:border-white/30 text-[11px] text-[#cfc7b4]"
           >
             Xaritaga Qaytish
           </button>
@@ -2165,22 +2435,36 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       {/* Battle Outcome Modal */}
       {phase === 'ended' && battleOutcome && (
         <div className="absolute inset-0 z-40 bg-black/65 flex items-center justify-center p-4 pointer-events-auto">
-          <div className="w-full max-w-md bg-[#12161d] border border-[#d4a44a]/60 rounded-xl p-6 shadow-2xl">
+          <div className="w-full max-w-md bg-[#12161d] border border-[#d4a44a]/60 rounded-xl p-5 shadow-2xl max-h-[90dvh] overflow-y-auto">
             <div className="text-xs uppercase tracking-widest font-semibold text-[#d4a44a]">
-              {battleOutcome.victory ? "Qal'a Zabti" : 'Chekinish'}
+              {isDefenderRole
+                ? battleOutcome.victory
+                  ? 'Mudofaa Muvaffaqiyati'
+                  : "Qal'a Boy Berildi"
+                : battleOutcome.victory
+                  ? "Qal'a Zabti"
+                  : 'Chekinish'}
             </div>
-            <h2 className="font-display text-2xl font-bold text-[#f3ede0] mt-1">
-              {battleOutcome.victory
-                ? `${battleOutcome.targetName} Sizning Qo‘lingizda!`
-                : `${battleOutcome.targetName} Qamali Qaytarildi`}
+            <h2 className="font-display text-xl sm:text-2xl font-bold text-[#f3ede0] mt-1">
+              {isDefenderRole
+                ? battleOutcome.victory
+                  ? `${battleOutcome.targetName} Himoya Qilindi!`
+                  : `${battleOutcome.targetName} Qo'ldan Ketdi`
+                : battleOutcome.victory
+                  ? `${battleOutcome.targetName} Sizning Qo‘lingizda!`
+                  : `${battleOutcome.targetName} Qamali Qaytarildi`}
             </h2>
-            <p className="mt-2 text-sm text-[#c7bfae]">
-              {battleOutcome.victory
-                ? "Dushman garnizoni tor-mor etildi. Endi ushbu qal'a sizning saltanatingizga tegishli — devorlarni ta'mirlash, yangi binolar qurish va askar yollashingiz mumkin."
-                : "Omon qolgan askarlaringiz chegara qasringizga chekindi. Yangi qo‘shin to‘plab qayta hujum qiling."}
+            <p className="mt-2 text-xs sm:text-sm text-[#c7bfae]">
+              {isDefenderRole
+                ? battleOutcome.victory
+                  ? "Hujumchi qo'shin qasr darvozasi oldida tor-mor etildi! Qasringiz va xazinangiz saqlab qolindi."
+                  : "Dushman mudofaani yorib o'tdi va ushbu katta qal'ani egalladi."
+                : battleOutcome.victory
+                  ? "Dushman garnizoni tor-mor etildi. Endi ushbu qal'a sizning saltanatingizga tegishli."
+                  : "Omon qolgan askarlaringiz chegara qasringizga chekindi. Yangi qo‘shin to‘plab qayta hujum qiling."}
             </p>
 
-            <div className="mt-4 grid grid-cols-2 gap-3 p-3 rounded bg-[#181d26] border border-white/10 text-xs font-mono-num">
+            <div className="mt-3 grid grid-cols-2 gap-3 p-3 rounded bg-[#181d26] border border-white/10 text-xs font-mono-num">
               <div>
                 <div className="text-[#9c9484]">Omon Qolganlar</div>
                 <div className="text-base font-bold text-[#f3ede0]">
@@ -2203,53 +2487,56 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
 
             <button
               onClick={() => onBattleComplete(battleOutcome)}
-              className="mt-5 w-full py-2.5 rounded bg-[#b48332] hover:bg-[#c8943d] text-sm font-bold text-[#111317] transition-colors"
+              className="mt-4 w-full py-2.5 rounded bg-[#b48332] hover:bg-[#c8943d] text-sm font-bold text-[#111317] transition-colors"
             >
-              {battleOutcome.victory ? "Qal'ani Qabul Qilish" : 'Xaritaga Qaytish'}
+              {battleOutcome.victory
+                ? isDefenderRole
+                  ? 'Qasrga Qaytish'
+                  : "Qal'ani Qabul Qilish"
+                : 'Xaritaga Qaytish'}
             </button>
           </div>
         </div>
       )}
 
-      {/* Collapsible Tactical Command Dock (Deployment & Live Orders) */}
+      {/* Collapsible Tactical Command Dock */}
       <div
-        className={`absolute bottom-4 left-1/2 -translate-x-1/2 z-20 w-[min(1020px,96vw)] transition-transform duration-300 pointer-events-auto ${
-          dockCollapsed ? 'translate-y-[calc(100%-34px)]' : 'translate-y-0'
+        className={`absolute bottom-2 left-1/2 -translate-x-1/2 z-20 w-[min(1020px,96vw)] transition-transform duration-300 pointer-events-auto ${
+          dockCollapsed ? 'translate-y-[calc(100%-30px)]' : 'translate-y-0'
         }`}
       >
         <div className="flex justify-center">
           <button
             onClick={() => setDockCollapsed((c) => !c)}
-            className="flex items-center gap-1.5 px-4 py-1 rounded-t-md bg-[#12161d]/95 border border-b-0 border-[#b49256]/40 text-[11px] font-medium text-[#d4a44a] hover:text-white"
+            className="flex items-center gap-1.5 px-3.5 py-0.5 rounded-t-md bg-[#12161d]/95 border border-b-0 border-[#b49256]/40 text-[10px] font-medium text-[#d4a44a] hover:text-white"
           >
             {dockCollapsed ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-            {dockCollapsed ? "Qo‘mondonlik Panelini Ochish" : 'Panelni Yashirish'}
+            {dockCollapsed ? "Qo‘mondonlik Paneli" : 'Yashirish'}
           </button>
         </div>
 
-        <div className="bg-[#12161d]/95 border border-[#b49256]/45 rounded-lg p-3 shadow-2xl">
-          {/* Top Command Action Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-white/10">
-            <div className="flex flex-wrap items-center gap-1.5">
+        <div className="bg-[#12161d]/95 border border-[#b49256]/45 rounded-lg p-2 sm:p-3 shadow-2xl max-h-[42dvh] overflow-y-auto">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 pb-2 mb-2 border-b border-white/10">
+            <div className="flex flex-wrap items-center gap-1">
               {selectedBattalion && (
                 <>
-                  <span className="text-xs font-semibold text-[#e0b259] mr-1">
-                    {UNIT_DEFS[selectedBattalion.unitType].name} ({selectedBattalion.count}):
+                  <span className="text-[11px] font-semibold text-[#e0b259] mr-1">
+                    {UNIT_DEFS[selectedBattalion.unitType].shortName} ({selectedBattalion.count}):
                   </span>
                   {(
                     [
                       ['advance', 'Hujum'],
-                      ['hold', 'Joyida Turish'],
+                      ['hold', 'Turish'],
                       ['defend', 'Himoya'],
-                      ['flank', 'Qanotdan'],
-                      ['volley', "O'q Yomg'iri"],
-                      ['siege', 'Darvozaga'],
+                      ['flank', 'Qanot'],
+                      ['volley', "O'q"],
+                      ['siege', 'Darvoza'],
                     ] as Array<[UnitOrder, string]>
                   ).map(([ord, lbl]) => (
                     <button
                       key={ord}
                       onClick={() => updateBattalionOrder(selectedBattalion.id, ord)}
-                      className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
+                      className={`px-2 py-0.5 rounded text-[10px] sm:text-[11px] font-semibold transition-colors ${
                         selectedBattalion.order === ord
                           ? 'bg-[#b48332] text-[#111317]'
                           : 'bg-[#1d232d] text-[#d4ccb8] hover:bg-[#2a3342]'
@@ -2262,20 +2549,20 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               {phase === 'deploy' && selectedBattalion && (
                 <>
                   <button
                     onClick={() => rotateBattalion(selectedBattalion.id, 0.25)}
                     title="Chapga Burish"
-                    className="p-1.5 rounded bg-[#1d232d] hover:bg-[#2a3342] text-[#e5dccb]"
+                    className="p-1 rounded bg-[#1d232d] hover:bg-[#2a3342] text-[#e5dccb]"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                   </button>
                   <button
                     onClick={() => rotateBattalion(selectedBattalion.id, -0.25)}
                     title="O'ngga Burish"
-                    className="p-1.5 rounded bg-[#1d232d] hover:bg-[#2a3342] text-[#e5dccb]"
+                    className="p-1 rounded bg-[#1d232d] hover:bg-[#2a3342] text-[#e5dccb]"
                   >
                     <RotateCw className="w-3.5 h-3.5" />
                   </button>
@@ -2285,61 +2572,59 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
               {phase === 'deploy' ? (
                 <button
                   onClick={() => sceneBridgeRef.current?.startSimulation()}
-                  className="flex items-center gap-1.5 px-5 py-1.5 rounded bg-[#9e3326] hover:bg-[#ba3c2d] text-xs font-bold text-white shadow-lg transition-colors"
+                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-[#9e3326] hover:bg-[#ba3c2d] text-[11px] sm:text-xs font-bold text-white shadow-lg transition-colors"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
-                  JANGNI BOSHLASH
+                  {isDefenderRole ? 'MUDOFAANI BOSHLASH' : 'JANGNI BOSHLASH'}
                 </button>
               ) : phase === 'fighting' ? (
                 <div className="flex items-center gap-1.5">
                   <button
                     onClick={() => orderAll('advance')}
-                    className="px-3 py-1.5 rounded bg-[#9e3326] hover:bg-[#ba3c2d] text-[11px] font-bold text-white"
+                    className="px-2.5 py-1 rounded bg-[#9e3326] hover:bg-[#ba3c2d] text-[10px] sm:text-[11px] font-bold text-white"
                   >
                     Umumiy Hujum
                   </button>
                   <button
-                    onClick={() => orderAll('hold')}
-                    className="px-3 py-1.5 rounded bg-[#273242] hover:bg-[#344358] text-[11px] font-semibold text-[#f3ede0]"
+                    onClick={() => orderAll('defend')}
+                    className="px-2.5 py-1 rounded bg-[#273242] hover:bg-[#344358] text-[10px] sm:text-[11px] font-semibold text-[#f3ede0]"
                   >
-                    Hamma To'xtasin
+                    Himoyalanish
                   </button>
                 </div>
               ) : null}
             </div>
           </div>
 
-          {/* Deployment Zone Quick-Assign (when deploying) or Live Battle Tip */}
           {phase === 'deploy' && selectedBattalion ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-white/10 text-[11px]">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-[#9c9484]">Saf Joyi:</span>
-                {(Object.keys(SLOT_COORDS) as FormationSlot[]).map((slot) => (
+            <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1.5 mb-1.5 border-b border-white/10 text-[10px] sm:text-[11px]">
+              <div className="flex items-center gap-1 flex-wrap">
+                <span className="text-[#9c9484]">Saf:</span>
+                {(Object.keys(activeSlotCoords) as FormationSlot[]).map((slot) => (
                   <button
                     key={slot}
                     onClick={() => assignBattalionSlot(selectedBattalion.id, slot)}
-                    className={`px-2 py-0.5 rounded border ${
+                    className={`px-1.5 py-0.5 rounded border ${
                       selectedBattalion.slot === slot
                         ? 'bg-[#362b17] border-[#e0b259] text-[#f3cf7a]'
                         : 'bg-[#191f28] border-white/10 text-[#cfc7b4] hover:border-white/30'
                     }`}
                   >
-                    {SLOT_COORDS[slot].label}
+                    {activeSlotCoords[slot].label}
                   </button>
                 ))}
               </div>
-              <span className="text-[#b8b0a0]">
-                Safni bosing va maydonda sudrab joylashtiring — so‘ng JANGNI BOSHLASH
+              <span className="hidden md:inline text-[#b8b0a0]">
+                Safni bosing va maydonda sudrab joylashtiring
               </span>
             </div>
           ) : phase === 'fighting' ? (
-            <div className="pb-2 mb-2 border-b border-white/10 text-[11px] text-[#b8b0a0]">
+            <div className="hidden sm:block pb-1.5 mb-1.5 border-b border-white/10 text-[11px] text-[#b8b0a0]">
               Pastdagi safni tanlab jang maydonini bosing — askarlar o‘sha nuqtaga yuradi.
             </div>
           ) : null}
 
-          {/* Battalion Cards Strip */}
-          <div className="flex gap-2 overflow-x-auto pb-1">
+          <div className="flex gap-1.5 overflow-x-auto pb-0.5">
             {battalions.map((b) => {
               const active = b.id === selectedBattalionId;
               const uDef = UNIT_DEFS[b.unitType];
@@ -2347,25 +2632,25 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                 <button
                   key={b.id}
                   onClick={() => setSelectedBattalionId(b.id)}
-                  className={`shrink-0 w-36 p-2 rounded border text-left transition-colors ${
+                  className={`shrink-0 w-28 sm:w-36 p-1.5 sm:p-2 rounded border text-left transition-colors ${
                     active
                       ? 'bg-[#362b17] border-[#e0b259]'
                       : 'bg-[#191f28] border-white/10 hover:border-[#b49256]/60'
                   }`}
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[#f3ede0] truncate">
+                    <span className="text-[11px] sm:text-xs font-semibold text-[#f3ede0] truncate">
                       {uDef.shortName}
                     </span>
-                    <span className="text-xs font-mono-num font-bold text-[#d4a44a]">
+                    <span className="text-[11px] sm:text-xs font-mono-num font-bold text-[#d4a44a]">
                       {b.count}
                     </span>
                   </div>
-                  <div className="text-[10px] text-[#9c9484] mt-0.5">
-                    {SLOT_COORDS[b.slot].label}
+                  <div className="text-[9px] sm:text-[10px] text-[#9c9484] truncate">
+                    {activeSlotCoords[b.slot].label}
                   </div>
-                  <div className="text-[10px] text-[#cfc7b4] mt-0.5">
-                    Buyruq: {ORDER_LABELS[b.order]}
+                  <div className="text-[9px] sm:text-[10px] text-[#cfc7b4] truncate">
+                    {ORDER_LABELS[b.order]}
                   </div>
                 </button>
               );

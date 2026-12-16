@@ -1,6 +1,9 @@
 import {
   ArmyCounts,
   BuildingType,
+  DefensePlan,
+  DefensePosture,
+  DefenseTargetPriority,
   FormationSlot,
   GovernorRole,
   MapVillage,
@@ -10,6 +13,93 @@ import {
   Settlement,
   UnitType,
 } from './types';
+
+export const DEFAULT_DEFENSE_PLAN: DefensePlan = {
+  posture: 'balanced',
+  targetPriority: 'nearest',
+  spikeTraps: false,
+  boilingOil: false,
+  arrowVolleys: false,
+};
+
+export const DEFENSE_POSTURE_DEFS: Record<
+  DefensePosture,
+  { name: string; subtitle: string; bonusText: string }
+> = {
+  balanced: {
+    name: 'Muvozanatli Saf',
+    subtitle: 'Klassik Mudofaa',
+    bonusText: 'Darvoza va devorlar teng qo‘riqlanadi (+10% mudofaa).',
+  },
+  wall_volley: {
+    name: "Devor O'q Yomg'iri",
+    subtitle: 'Merganlar Ustunligi',
+    bonusText: 'Devor va minora kamonchilari +35% tezroq o‘q uzadi.',
+  },
+  sally_sortie: {
+    name: 'Darvozadan Qarama-qarshi Hujum',
+    subtitle: 'Faol Zarba',
+    bonusText: 'Otliq va piyodalar darvozadan chiqib dushman qanotiga zarba beradi.',
+  },
+  citadel_stand: {
+    name: 'Ichki Qasr Qamali',
+    subtitle: 'Temir Qalqon',
+    bonusText: 'Himoyachilar qasr ichida jipslashib +30% zarar kamaytirish oladi.',
+  },
+};
+
+export const DEFENSE_PRIORITY_DEFS: Record<
+  DefenseTargetPriority,
+  { name: string; desc: string }
+> = {
+  nearest: {
+    name: 'Eng Yaqin Dushman',
+    desc: 'Darvozaga eng yaqin kelgan dushmanni nishonga olish.',
+  },
+  siege_first: {
+    name: 'Avval Qamal Qurollari',
+    desc: 'Taran va Manjaniqlarni birinchi navbatda yo‘q qilish.',
+  },
+  ranged_first: {
+    name: 'Avval Kamonchilar',
+    desc: "Dushman o'qchilarini tezroq safdan chiqarish.",
+  },
+};
+
+export type DefenseTrapKey = 'spikeTraps' | 'boilingOil' | 'arrowVolleys';
+
+export const DEFENSE_TRAP_DEFS: Record<
+  DefenseTrapKey,
+  {
+    key: DefenseTrapKey;
+    name: string;
+    cost: Partial<ResourceBundle>;
+    defenseBonus: number;
+    description: string;
+  }
+> = {
+  spikeTraps: {
+    key: 'spikeTraps',
+    name: 'Tikonli Xandaq',
+    cost: { wood: 55, iron: 25 },
+    defenseBonus: 45,
+    description: "Darvoza oldidagi o'tkir qoziqlar hujumchilarga zarar beradi va tezligini pasaytiradi.",
+  },
+  boilingOil: {
+    key: 'boilingOil',
+    name: 'Qaynoq Moy Qozonlari',
+    cost: { iron: 50, gold: 65 },
+    defenseBonus: 65,
+    description: "Darvoza tepasidan olovli moy quyilib, qamalchilarga ommaviy zarar yetkazadi.",
+  },
+  arrowVolleys: {
+    key: 'arrowVolleys',
+    name: "Zaxira O'q Yomg'iri",
+    cost: { wood: 65, gold: 45 },
+    defenseBonus: 40,
+    description: "Minora va devor kamonchilarining o'q kuchi va otish tezligini oshiradi.",
+  },
+};
 
 export interface BuildingDefinition {
   type: BuildingType;
@@ -502,6 +592,7 @@ export function createInitialSettlements(): Settlement[] {
       garrison: playerGarrison,
       defenseRating: 165,
       growthProgress: 0,
+      defensePlan: { ...DEFAULT_DEFENSE_PLAN },
     },
     {
       id: 'khorasan',

@@ -72,13 +72,26 @@ service cloud.firestore {
         && u.catapult is int && u.catapult >= 0;
     }
 
+    function isValidDefensePlan(dp) {
+      return dp is map
+        && dp.keys().hasAll(['posture', 'targetPriority', 'spikeTraps', 'boilingOil', 'arrowVolleys'])
+        && dp.keys().hasOnly(['posture', 'targetPriority', 'spikeTraps', 'boilingOil', 'arrowVolleys'])
+        && dp.posture in ['balanced', 'wall_volley', 'sally_sortie', 'citadel_stand']
+        && dp.targetPriority in ['nearest', 'siege_first', 'ranged_first']
+        && dp.spikeTraps is bool
+        && dp.boilingOil is bool
+        && dp.arrowVolleys is bool;
+    }
+
     function isValidRoom(d, roomCode) {
-      return d.keys().hasAll(['roomCode', 'hostId', 'started', 'playerCount', 'memberIds', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['roomCode', 'hostId', 'started', 'playerCount', 'memberIds', 'createdAt', 'updatedAt'])
+      return d.keys().hasAll(['roomCode', 'hostId', 'started', 'winnerId', 'winnerName', 'playerCount', 'memberIds', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['roomCode', 'hostId', 'started', 'winnerId', 'winnerName', 'playerCount', 'memberIds', 'createdAt', 'updatedAt'])
         && d.roomCode == roomCode
         && isValidRoomCode(d.roomCode)
         && isValidId(d.hostId)
         && d.started is bool
+        && d.winnerId is string && d.winnerId.size() <= 128
+        && d.winnerName is string && d.winnerName.size() <= 24
         && d.playerCount is int && d.playerCount >= 1 && d.playerCount <= 6
         && d.memberIds is list && d.memberIds.size() >= 1 && d.memberIds.size() <= 6
         && d.memberIds[0] is string && d.memberIds[0].size() <= 128
@@ -107,8 +120,8 @@ service cloud.firestore {
     }
 
     function isValidRoomSettlement(d, roomCode, settlementId) {
-      return d.keys().hasAll(['id', 'roomCode', 'ownerPlayerId', 'name', 'kingdomName', 'castleLevel', 'territoryRadius', 'governor', 'bannerColor', 'worldX', 'worldZ', 'buildings', 'garrison', 'defenseRating', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['id', 'roomCode', 'ownerPlayerId', 'name', 'kingdomName', 'castleLevel', 'territoryRadius', 'governor', 'bannerColor', 'worldX', 'worldZ', 'buildings', 'garrison', 'defenseRating', 'createdAt', 'updatedAt'])
+      return d.keys().hasAll(['id', 'roomCode', 'ownerPlayerId', 'name', 'kingdomName', 'castleLevel', 'territoryRadius', 'governor', 'bannerColor', 'worldX', 'worldZ', 'buildings', 'garrison', 'defensePlan', 'defenseRating', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['id', 'roomCode', 'ownerPlayerId', 'name', 'kingdomName', 'castleLevel', 'territoryRadius', 'governor', 'bannerColor', 'worldX', 'worldZ', 'buildings', 'garrison', 'defensePlan', 'defenseRating', 'createdAt', 'updatedAt'])
         && d.id == settlementId
         && isValidId(d.id)
         && d.roomCode == roomCode
@@ -125,6 +138,7 @@ service cloud.firestore {
         && d.buildings is list && d.buildings.size() >= 1 && d.buildings.size() <= 60
         && d.buildings[0] is map
         && isValidArmyCounts(d.garrison)
+        && isValidDefensePlan(d.defensePlan)
         && d.defenseRating is number && d.defenseRating >= 0
         && d.createdAt is timestamp
         && d.updatedAt is timestamp;
@@ -184,6 +198,8 @@ service cloud.firestore {
       allow create: if isValidRoomCode(roomCode)
         && isValidRoom(incoming(), roomCode)
         && incoming().started == false
+        && incoming().winnerId == ''
+        && incoming().winnerName == ''
         && incoming().playerCount == 1
         && incoming().memberIds.size() == 1
         && incoming().memberIds[0] == incoming().hostId
@@ -210,6 +226,15 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['started', 'updatedAt'])
             && existing().started == false
             && incoming().started == true
+          )
+          // Action: Declare Winner when only 1 castle owner remains (terminal lock)
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['winnerId', 'winnerName', 'updatedAt'])
+            && existing().started == true
+            && existing().winnerId == ''
+            && incoming().winnerId != ''
+            && incoming().winnerId in existing().memberIds
+            && incoming().winnerName.size() >= 1
           )
           // Action: Leave Room
           || (
@@ -271,12 +296,14 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            // Owner actions: build, upgrade, repair, expand border, governor, train/dispatch
+            // Owner actions: build, upgrade, repair, expand border, governor, defensePlan, train/dispatch/defend
             (
               incoming().ownerPlayerId == existing().ownerPlayerId
               && (
                 incoming().diff(existing()).affectedKeys().hasOnly(['buildings', 'castleLevel', 'territoryRadius', 'defenseRating', 'updatedAt'])
                 || incoming().diff(existing()).affectedKeys().hasOnly(['governor', 'defenseRating', 'updatedAt'])
+                || incoming().diff(existing()).affectedKeys().hasOnly(['defensePlan', 'defenseRating', 'updatedAt'])
+                || incoming().diff(existing()).affectedKeys().hasOnly(['buildings', 'garrison', 'defenseRating', 'updatedAt'])
                 || incoming().diff(existing()).affectedKeys().hasOnly(['garrison', 'updatedAt'])
               )
             )
