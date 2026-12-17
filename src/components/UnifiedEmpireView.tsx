@@ -56,6 +56,7 @@ import {
   buildSoldierModel,
   buildStructureMesh,
   createMaterialBank,
+  createRockPrototype,
   createTreePrototypes,
   enableShadows,
 } from '../three/models';
@@ -422,6 +423,8 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
         const mesh = new THREE.Mesh(geo, terrainMat);
         mesh.position.set(centerX, 0, centerZ);
         mesh.receiveShadow = true;
+        mesh.matrixAutoUpdate = false;
+        mesh.updateMatrix();
         scene.add(mesh);
 
         const sphere = geo.boundingSphere
@@ -432,17 +435,38 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
       }
     }
 
-    // 2. Winding River & Tributary with sunlit ripple normal map
+    // 2. Winding River & Tributary with animated GLSL wave displacement + ripple glints
     const riverMat = new THREE.MeshStandardMaterial({
       map: textures.water,
       normalMap: textures.waterNormal,
-      normalScale: new THREE.Vector2(0.55, 0.55),
-      color: 0x3b768f,
-      roughness: 0.14,
-      metalness: 0.24,
+      normalScale: new THREE.Vector2(0.65, 0.65),
+      color: 0x357491,
+      roughness: 0.12,
+      metalness: 0.28,
       transparent: true,
       opacity: 0.92,
     });
+    const riverTimeUniform = { value: 0 };
+    riverMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = riverTimeUniform;
+      shader.vertexShader =
+        'uniform float uTime;\nvarying vec3 vWaterPos;\n' +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          float waveH = sin(position.x * 0.55 + uTime * 2.2) * 0.045 + cos(position.z * 0.48 - uTime * 1.8) * 0.045;
+          transformed.y += waveH;
+          vWaterPos = position;`,
+        );
+      shader.fragmentShader =
+        'uniform float uTime;\nvarying vec3 vWaterPos;\n' +
+        shader.fragmentShader.replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          float ripple = sin(vWaterPos.x * 1.4 + uTime * 2.4) * cos(vWaterPos.z * 1.2 - uTime * 2.1);
+          diffuseColor.rgb += vec3(0.06, 0.11, 0.14) * smoothstep(0.25, 0.95, ripple);`,
+        );
+    };
 
     const buildRiverRibbon = (
       pts: Array<{ x: number; z: number }>,
@@ -481,6 +505,8 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
     const mainRiverPts: Array<{ x: number; z: number }> = [];
     for (let z = -118; z <= 118; z += 4) mainRiverPts.push({ x: riverCenterX(z), z });
     const mainRiver = buildRiverRibbon(mainRiverPts, 4.2);
+    mainRiver.mesh.matrixAutoUpdate = false;
+    mainRiver.mesh.updateMatrix();
     scene.add(mainRiver.mesh);
 
     const tribPts: Array<{ x: number; z: number }> = [];
@@ -489,6 +515,8 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
       if (x <= rx + 1) tribPts.push({ x, z: tributaryCenterZ(x) });
     }
     const tribRiver = buildRiverRibbon(tribPts, 3.1);
+    tribRiver.mesh.matrixAutoUpdate = false;
+    tribRiver.mesh.updateMatrix();
     scene.add(tribRiver.mesh);
 
     // 3. Stone Bridges
@@ -508,12 +536,18 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
       enableShadows(bridgeGrp);
       bridgesGroup.add(bridgeGrp);
     }
+    bridgesGroup.updateMatrixWorld(true);
+    bridgesGroup.traverse((o) => {
+      o.matrixAutoUpdate = false;
+    });
     scene.add(bridgesGroup);
 
     // 4. Trade Roads (merged into 1 draw call for smooth low-end device FPS)
     const roadMat = new THREE.MeshStandardMaterial({
       map: textures.road,
-      roughness: 0.92,
+      normalMap: textures.roadNormal,
+      normalScale: new THREE.Vector2(0.6, 0.6),
+      roughness: 0.9,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
@@ -568,15 +602,19 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
     roadGeo.computeVertexNormals();
     const roadMesh = new THREE.Mesh(roadGeo, roadMat);
     roadMesh.receiveShadow = true;
+    roadMesh.matrixAutoUpdate = false;
+    roadMesh.updateMatrix();
     scene.add(roadMesh);
 
-    // 5. GTA-style 4x4 Spatial Chunked Instanced Forests (16 frustum- & distance-culled chunks)
-    const treeProto = createTreePrototypes();
+    // 5. GTA-style 4x4 Spatial Chunked Instanced Multi-Tier Forests & Natural Mountain Boulders
+    const treeProto = createTreePrototypes(textures);
+    const rockProto = createRockPrototype(textures);
     const totalTreeChunks = 16;
     const treeChunks: Array<Array<[number, number, number]>> = Array.from(
       { length: totalTreeChunks },
       () => [],
     );
+    const rockCoords: Array<[number, number, number]> = [];
     for (let x = -108; x <= 108; x += 5.2) {
       for (let z = -108; z <= 108; z += 5.2) {
         const jx = x + Math.sin(x * 1.7 + z * 0.9) * 1.3;
@@ -590,11 +628,14 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
           }
         }
         if (tooCloseToCastle) continue;
+        const h = worldTerrainHeight(jx, jz);
         const dens = forestDensityAt(jx, jz);
-        if (dens > 0.24 && worldTerrainHeight(jx, jz) < 6.0) {
+        if (dens > 0.24 && h < 6.0) {
           const cx = Math.max(0, Math.min(3, Math.floor((jx + WORLD_HALF_SIZE) / chunkSize)));
           const cz = Math.max(0, Math.min(3, Math.floor((jz + WORLD_HALF_SIZE) / chunkSize)));
-          treeChunks[cz * 4 + cx].push([jx, jz, 0.58 + dens * 0.42]);
+          treeChunks[cz * 4 + cx].push([jx, jz, 0.6 + dens * 0.44]);
+        } else if (h > 4.2 && h < 14.5 && ((Math.abs(Math.round(x * 3 + z * 5)) % 7) === 0)) {
+          rockCoords.push([jx, jz, 0.7 + (Math.abs(Math.sin(jx + jz)) * 1.1)]);
         }
       }
     }
@@ -611,10 +652,13 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
       if (chunk.length === 0) continue;
       const tInst = new THREE.InstancedMesh(treeProto.trunkGeo, treeProto.trunkMat, chunk.length);
       const cInst = new THREE.InstancedMesh(treeProto.foliageGeo, treeProto.foliageMat, chunk.length);
-      tInst.castShadow = false;
-      cInst.castShadow = false;
+      tInst.castShadow = !isSoftwareGl;
+      cInst.castShadow = !isSoftwareGl;
+      cInst.receiveShadow = true;
       tInst.frustumCulled = true;
       cInst.frustumCulled = true;
+      tInst.matrixAutoUpdate = false;
+      cInst.matrixAutoUpdate = false;
       chunk.forEach(([tx, tz, sc], idx) => {
         dummy.position.set(tx, worldTerrainHeight(tx, tz), tz);
         dummy.rotation.y = (q * 100 + idx) * 0.9;
@@ -630,12 +674,33 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
       if (cInst.instanceColor) cInst.instanceColor.needsUpdate = true;
       tInst.computeBoundingSphere();
       cInst.computeBoundingSphere();
+      tInst.updateMatrix();
+      cInst.updateMatrix();
       scene.add(tInst, cInst);
       forestChunkEntries.push({
         tInst,
         cInst,
         sphere: cInst.boundingSphere ? cInst.boundingSphere.clone() : new THREE.Sphere(),
       });
+    }
+
+    let worldRocksInst: THREE.InstancedMesh | null = null;
+    if (rockCoords.length > 0) {
+      worldRocksInst = new THREE.InstancedMesh(rockProto.rockGeo, rockProto.rockMat, rockCoords.length);
+      worldRocksInst.castShadow = false;
+      worldRocksInst.receiveShadow = true;
+      worldRocksInst.matrixAutoUpdate = false;
+      rockCoords.forEach(([rx, rz, sc], idx) => {
+        dummy.position.set(rx, worldTerrainHeight(rx, rz) + sc * 0.2, rz);
+        dummy.rotation.set((idx % 3) * 0.4, idx * 1.1, (idx % 4) * 0.35);
+        dummy.scale.set(sc * 1.3, sc * 0.85, sc);
+        dummy.updateMatrix();
+        worldRocksInst!.setMatrixAt(idx, dummy.matrix);
+      });
+      worldRocksInst.instanceMatrix.needsUpdate = true;
+      worldRocksInst.computeBoundingSphere();
+      worldRocksInst.updateMatrix();
+      scene.add(worldRocksInst);
     }
 
     // 6. Placement Ghost Group & Open Land Claim Ring Marker
@@ -668,10 +733,37 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
     const settlementsGroup = new THREE.Group();
     const villagesGroup = new THREE.Group();
     const villagersGroup = new THREE.Group();
-    scene.add(settlementsGroup, villagesGroup, villagersGroup);
+    const smokeGroup = new THREE.Group();
+    scene.add(settlementsGroup, villagesGroup, villagersGroup, smokeGroup);
 
     const clickableTargets: THREE.Object3D[] = [];
     const bannerFlags: THREE.Object3D[] = [];
+    const windmillSails: THREE.Object3D[] = [];
+    const smokeEmitters: Array<{ wx: number; wy: number; wz: number }> = [];
+    interface WorldSmokePuff {
+      sprite: THREE.Sprite;
+      mat: THREE.SpriteMaterial;
+      active: boolean;
+      y0: number;
+      life: number;
+      maxLife: number;
+    }
+    const worldSmokePool: WorldSmokePuff[] = [];
+    for (let i = 0; i < 20; i++) {
+      const mat = new THREE.SpriteMaterial({
+        map: textures.softParticle,
+        color: 0xd8d3c9,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      smokeGroup.add(sprite);
+      worldSmokePool.push({ sprite, mat, active: false, y0: 0, life: 0, maxLife: 2.2 });
+    }
+    let nextSmokeSlot = 0;
+    const _smokeWorldPos = new THREE.Vector3();
 
     interface SettlementLodEntry {
       id: string;
@@ -797,6 +889,8 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
       }
       clickableTargets.length = 0;
       bannerFlags.length = 0;
+      windmillSails.length = 0;
+      smokeEmitters.length = 0;
       settlementLods.length = 0;
       villageEntries.length = 0;
 
@@ -831,6 +925,16 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
           bGroup.rotation.y = b.rotation;
           bGroup.traverse((child) => {
             if (child.name === 'banner_flag') bannerFlags.push(child);
+            else if (child.name === 'windmill_sail') windmillSails.push(child);
+            else if (child.name === 'smoke_emitter') {
+              bGroup.updateMatrixWorld(true);
+              child.getWorldPosition(_smokeWorldPos);
+              smokeEmitters.push({
+                wx: s.worldX + _smokeWorldPos.x,
+                wy: baseY + _smokeWorldPos.y,
+                wz: s.worldZ + _smokeWorldPos.z,
+              });
+            }
           });
 
           const fp = BUILDING_DEFS[b.type].footprint * 0.9;
@@ -839,6 +943,8 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
             new THREE.MeshBasicMaterial({ visible: false }),
           );
           hit.position.y = 2.0;
+          hit.matrixAutoUpdate = false;
+          hit.updateMatrix();
           hit.userData = {
             kind: 'building',
             settlementId: s.id,
@@ -852,7 +958,7 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
         }
         sg.add(detailGroup);
 
-        // Lightweight far-distance LOD citadel proxy (shown beyond 78 units)
+        // Lightweight far-distance LOD citadel proxy (shown beyond 82 units)
         const lodProxy = new THREE.Group();
         const lodKeepH = 4.2 + s.castleLevel * 0.9;
         const lodBody = new THREE.Mesh(new THREE.BoxGeometry(4.4, lodKeepH, 4.4), mats.stone);
@@ -869,6 +975,11 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
         );
         lodWallRing.position.y = 1.1;
         lodProxy.add(lodBody, lodRoof, lodWallRing);
+        lodProxy.traverse((o) => {
+          o.castShadow = false;
+          o.matrixAutoUpdate = false;
+          o.updateMatrix();
+        });
         lodProxy.visible = false;
         sg.add(lodProxy);
 
@@ -969,11 +1080,20 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
       }
 
       rebuildVillagers(sList);
+      rig.invalidateShadowMap();
     };
 
     const updateGhost = (type: BuildingType | null, rot: number) => {
       while (ghostGroup.children.length > 0) {
-        ghostGroup.remove(ghostGroup.children[0]);
+        const prev = ghostGroup.children[0];
+        prev.traverse((c) => {
+          const m = (c as THREE.Mesh).material;
+          if (m) {
+            if (Array.isArray(m)) m.forEach((mm) => mm.dispose());
+            else m.dispose();
+          }
+        });
+        ghostGroup.remove(prev);
       }
       if (!type) {
         ghostGroup.visible = false;
@@ -1046,6 +1166,8 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
     };
 
     rebuildSettlementsAndVillages(settlementsRef.current, villagesRef.current);
+    rig.setShadowAutoUpdate(false);
+    rig.precompile();
 
     // 8. Marching Armies (3D Soldiers + Cavalry + Route Line)
     const armiesGroup = new THREE.Group();
@@ -1055,21 +1177,15 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
       group: THREE.Group;
       soldiers: Array<ReturnType<typeof buildSoldierModel>>;
       routeLine: THREE.Line;
+      seenGen: number;
     }
     const armyVisuals = new Map<string, ArmyVisual>();
+    let armySyncGen = 0;
 
     const syncArmyVisuals = (list: MarchingArmy[]) => {
-      const activeIds = new Set(list.map((a) => a.id));
-      for (const [id, vis] of armyVisuals.entries()) {
-        if (!activeIds.has(id)) {
-          armiesGroup.remove(vis.group);
-          armiesGroup.remove(vis.routeLine);
-          vis.routeLine.geometry.dispose();
-          armyVisuals.delete(id);
-        }
-      }
-
-      for (const a of list) {
+      armySyncGen++;
+      for (let i = 0; i < list.length; i++) {
+        const a = list[i];
         let vis = armyVisuals.get(a.id);
         if (!vis) {
           const grp = new THREE.Group();
@@ -1106,15 +1222,36 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
             opacity: 0.9,
           });
           const routeLine = new THREE.Line(lineGeo, lineMat);
+          routeLine.matrixAutoUpdate = false;
+          routeLine.updateMatrix();
 
           armiesGroup.add(grp, routeLine);
-          vis = { group: grp, soldiers, routeLine };
+          vis = { group: grp, soldiers, routeLine, seenGen: armySyncGen };
           armyVisuals.set(a.id, vis);
+        } else {
+          vis.seenGen = armySyncGen;
         }
 
         const y = worldTerrainHeight(a.worldX, a.worldZ);
         vis.group.position.set(a.worldX, y, a.worldZ);
         vis.group.rotation.y = a.heading + Math.PI;
+        const fdx = Math.sin(a.heading) * 1.4;
+        const fdz = Math.cos(a.heading) * 1.4;
+        const hA = worldTerrainHeight(a.worldX + fdx, a.worldZ + fdz);
+        const hB = worldTerrainHeight(a.worldX - fdx, a.worldZ - fdz);
+        vis.group.rotation.x = Math.atan2(hA - hB, 2.8) * 0.55;
+      }
+
+      if (armyVisuals.size > list.length) {
+        for (const [id, vis] of armyVisuals.entries()) {
+          if (vis.seenGen !== armySyncGen) {
+            armiesGroup.remove(vis.group);
+            armiesGroup.remove(vis.routeLine);
+            vis.routeLine.geometry.dispose();
+            (vis.routeLine.material as THREE.Material).dispose();
+            armyVisuals.delete(id);
+          }
+        }
       }
     };
 
@@ -1305,6 +1442,11 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
     const _projScreenMatrix = new THREE.Matrix4();
     const _armySphere = new THREE.Sphere(new THREE.Vector3(), 6);
 
+    const labelCache = new WeakMap<HTMLElement, { vis: boolean; x: number; y: number }>();
+    let lastRadarLeft = -1;
+    let lastRadarTop = -1;
+    let frameCounter = 0;
+
     const projectLabelEl = (
       el: HTMLElement | null,
       wx: number,
@@ -1315,23 +1457,44 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
       forceHide = false,
     ) => {
       if (!el) return;
+      let prev = labelCache.get(el);
+      if (!prev) {
+        prev = { vis: false, x: -9999, y: -9999 };
+        labelCache.set(el, prev);
+      }
       if (forceHide) {
-        el.style.display = 'none';
+        if (prev.vis) {
+          el.style.display = 'none';
+          prev.vis = false;
+        }
         return;
       }
       _proj.set(wx, wy, wz).project(camera);
       if (_proj.z < -1 || _proj.z > 1) {
-        el.style.display = 'none';
+        if (prev.vis) {
+          el.style.display = 'none';
+          prev.vis = false;
+        }
         return;
       }
       const sx = (_proj.x * 0.5 + 0.5) * vw;
       const sy = (-_proj.y * 0.5 + 0.5) * vh;
       if (sx < -90 || sx > vw + 90 || sy < 48 || sy > vh - 60) {
-        el.style.display = 'none';
+        if (prev.vis) {
+          el.style.display = 'none';
+          prev.vis = false;
+        }
         return;
       }
-      el.style.display = 'flex';
-      el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+      if (!prev.vis) {
+        el.style.display = 'flex';
+        prev.vis = true;
+      }
+      if (Math.abs(sx - prev.x) > 0.35 || Math.abs(sy - prev.y) > 0.35) {
+        prev.x = sx;
+        prev.y = sy;
+        el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+      }
     };
 
     const tick = () => {
@@ -1471,11 +1634,14 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
         vis.group.visible = inView;
         if (!inView) continue;
 
-        const strideAmp = army.status === 'marching' ? 0.55 : 0.0;
+        const strideAmp = army.status === 'marching' ? 0.58 : 0.0;
         vis.soldiers.forEach((s, idx) => {
-          const ph = elapsed * 8 + idx * 0.9;
+          const ph = elapsed * 8.5 + idx * 0.9;
           s.leftLeg.rotation.x = Math.sin(ph) * strideAmp;
           s.rightLeg.rotation.x = -Math.sin(ph) * strideAmp;
+          if (s.cape) {
+            s.cape.rotation.x = 0.16 + (army.status === 'marching' ? 0.28 : 0) + Math.sin(ph * 0.8) * 0.08;
+          }
           if (s.horseLegs) {
             s.horseLegs[0].rotation.x = Math.sin(ph) * strideAmp;
             s.horseLegs[1].rotation.x = -Math.sin(ph) * strideAmp;
@@ -1485,38 +1651,85 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
         });
       }
 
-      // River flow animation (diffuse + normal) & banner flutter
-      textures.water.offset.y -= dt * 0.08;
-      textures.water.offset.x += dt * 0.02;
-      textures.waterNormal.offset.y -= dt * 0.11;
-      textures.waterNormal.offset.x -= dt * 0.03;
+      // River flow animation (shader + diffuse + normal), windmill sails, chimney smoke & banners
+      riverTimeUniform.value = elapsed;
+      textures.water.offset.y -= dt * 0.09;
+      textures.water.offset.x += dt * 0.022;
+      textures.waterNormal.offset.y -= dt * 0.12;
+      textures.waterNormal.offset.x -= dt * 0.032;
       for (let i = 0; i < bannerFlags.length; i++) {
-        const obj = bannerFlags[i];
-        obj.rotation.y = Math.sin(elapsed * 3.2 + i) * 0.18;
+        bannerFlags[i].rotation.y = Math.sin(elapsed * 3.4 + i) * 0.2;
+      }
+      for (let i = 0; i < windmillSails.length; i++) {
+        windmillSails[i].rotation.z += dt * 1.45;
       }
 
-      renderer.render(scene, camera);
+      // Gentle chimney & forge smoke puffs near camera (zero-allocation sprite pool)
+      if (smokeEmitters.length > 0 && Math.random() < dt * 4.5) {
+        const em = smokeEmitters[Math.floor(Math.random() * smokeEmitters.length)];
+        const dSq = (em.wx - camTx) * (em.wx - camTx) + (em.wz - camTz) * (em.wz - camTz);
+        if (dSq < 68 * 68) {
+          const sp = worldSmokePool[nextSmokeSlot];
+          nextSmokeSlot = (nextSmokeSlot + 1) % worldSmokePool.length;
+          sp.active = true;
+          sp.life = 0;
+          sp.y0 = em.wy;
+          sp.sprite.position.set(em.wx, em.wy, em.wz);
+          sp.sprite.scale.setScalar(0.45);
+          sp.mat.opacity = 0.42;
+          sp.sprite.visible = true;
+        }
+      }
+      for (let i = 0; i < worldSmokePool.length; i++) {
+        const sp = worldSmokePool[i];
+        if (!sp.active) continue;
+        sp.life += dt;
+        if (sp.life >= sp.maxLife) {
+          sp.active = false;
+          sp.sprite.visible = false;
+          continue;
+        }
+        const t = sp.life / sp.maxLife;
+        sp.sprite.position.y = sp.y0 + t * 2.8;
+        sp.sprite.position.x += dt * 0.35;
+        sp.sprite.scale.setScalar(0.45 + t * 1.35);
+        sp.mat.opacity = 0.42 * (1 - t);
+      }
 
-      // Update Radar Minimap camera marker directly
+      frameCounter++;
+      rig.updateSky(dt);
+      const sunMoved = rig.updateSunTarget(camTx, camTz);
+      if (sunMoved || (frameCounter % 3 === 0 && (armiesRef.current.length > 0 || villagers.length > 0))) {
+        rig.invalidateShadowMap();
+      }
+      rig.renderFrame();
+
+      // Update Radar Minimap camera marker directly (only on perceptible movement)
       if (radarCameraDotRef.current) {
-        const rxPct = ((camTx + WORLD_HALF_SIZE) / (WORLD_HALF_SIZE * 2)) * 100;
-        const rzPct = ((camTz + WORLD_HALF_SIZE) / (WORLD_HALF_SIZE * 2)) * 100;
-        radarCameraDotRef.current.style.left = `${Math.max(4, Math.min(96, rxPct)).toFixed(1)}%`;
-        radarCameraDotRef.current.style.top = `${Math.max(4, Math.min(96, rzPct)).toFixed(1)}%`;
+        const rxPct = Math.max(4, Math.min(96, ((camTx + WORLD_HALF_SIZE) / (WORLD_HALF_SIZE * 2)) * 100));
+        const rzPct = Math.max(4, Math.min(96, ((camTz + WORLD_HALF_SIZE) / (WORLD_HALF_SIZE * 2)) * 100));
+        if (Math.abs(rxPct - lastRadarLeft) > 0.15 || Math.abs(rzPct - lastRadarTop) > 0.15) {
+          lastRadarLeft = rxPct;
+          lastRadarTop = rzPct;
+          radarCameraDotRef.current.style.left = `${rxPct.toFixed(1)}%`;
+          radarCameraDotRef.current.style.top = `${rzPct.toFixed(1)}%`;
+        }
       }
 
-      // Update floating map labels directly on DOM elements (all open & visible!)
-      const vw = container.clientWidth;
-      const vh = container.clientHeight;
-      for (const s of settlementsRef.current) {
+      // Update floating map labels directly using cached viewport size (zero layout thrash)
+      const { width: vw, height: vh } = rig.getViewportSize();
+      for (let i = 0; i < settlementsRef.current.length; i++) {
+        const s = settlementsRef.current[i];
         const wy = worldTerrainHeight(s.worldX, s.worldZ) + 7.2;
         projectLabelEl(settlementLabelRefs.current[s.id], s.worldX, wy, s.worldZ, vw, vh, false);
       }
-      for (const v of villagesRef.current) {
+      for (let i = 0; i < villagesRef.current.length; i++) {
+        const v = villagesRef.current[i];
         const wy = worldTerrainHeight(v.worldX, v.worldZ) + 4.2;
         projectLabelEl(villageLabelRefs.current[v.id], v.worldX, wy, v.worldZ, vw, vh, false);
       }
-      for (const a of armiesRef.current) {
+      for (let i = 0; i < armiesRef.current.length; i++) {
+        const a = armiesRef.current[i];
         const wy = worldTerrainHeight(a.worldX, a.worldZ) + 3.6;
         projectLabelEl(armyLabelRefs.current[a.id], a.worldX, wy, a.worldZ, vw, vh, false);
       }
@@ -1551,6 +1764,9 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
       treeProto.foliageGeo.dispose();
       treeProto.trunkMat.dispose();
       treeProto.foliageMat.dispose();
+      rockProto.rockGeo.dispose();
+      rockProto.rockMat.dispose();
+      worldSmokePool.forEach((sp) => sp.mat.dispose());
       olRingGeo.dispose();
       olRingMat.dispose();
       olStakeGeo.dispose();

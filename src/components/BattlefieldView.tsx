@@ -24,6 +24,7 @@ import {
   buildSoldierModel,
   buildStructureMesh,
   createMaterialBank,
+  createRockPrototype,
   createTreePrototypes,
 } from '../three/models';
 import {
@@ -294,6 +295,8 @@ interface SimSoldier {
   refs: ArticulatedSoldierRefs;
   x: number;
   z: number;
+  vx: number;
+  vz: number;
   facing: number;
   hp: number;
   maxHp: number;
@@ -306,9 +309,14 @@ interface SimSoldier {
   flankPhase?: number;
   animSeed: number;
   stridePhase: number;
+  wheelAngle: number;
+  chargeMomentum: number;
   attackAnim: number;
+  hitRecoil: number;
   kbX: number;
   kbZ: number;
+  kbY: number;
+  posYOffset: number;
 }
 
 interface SimStructure {
@@ -340,6 +348,7 @@ interface Projectile {
   isBoulder: boolean;
   targetSide: 'player' | 'enemy';
   age: number;
+  trailAccum: number;
 }
 
 interface DebrisParticle {
@@ -352,6 +361,23 @@ interface DebrisParticle {
   vz: number;
   rx: number;
   rz: number;
+  life: number;
+  maxLife: number;
+  baseScale: number;
+}
+
+interface SmokePuff {
+  sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  startScale: number;
+  endScale: number;
+  startOpacity: number;
   life: number;
   maxLife: number;
 }
@@ -513,16 +539,22 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
     gateTorchLight.position.set(0, 5.2, -16);
     scene.add(gateTorchLight);
 
-    // 1. Frustum-Culled 3x3 Battlefield Terrain Chunks
+    // 1. Frustum-Culled 3x3 Battlefield Terrain Chunks with Vertex Color Blending
     const bfTotalSize = 336;
     const bfChunkCount = 3;
     const bfChunkSize = bfTotalSize / bfChunkCount; // 112m per chunk
     const terrainMat = new THREE.MeshStandardMaterial({
       map: textures.grass,
-      color: 0xb9c09d,
+      vertexColors: true,
       roughness: 0.94,
       metalness: 0.0,
     });
+    const cMeadow = new THREE.Color(0x9fb27d);
+    const cArenaDirt = new THREE.Color(0xb6a47e);
+    const cSlope = new THREE.Color(0x888169);
+    const cHillRock = new THREE.Color(0x736f67);
+    const tmpTerraCol = new THREE.Color();
+
     interface BfTerrainChunk {
       mesh: THREE.Mesh;
       geo: THREE.PlaneGeometry;
@@ -533,21 +565,41 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       for (let cx = 0; cx < bfChunkCount; cx++) {
         const centerX = -bfTotalSize * 0.5 + (cx + 0.5) * bfChunkSize;
         const centerZ = -bfTotalSize * 0.5 + (cz + 0.5) * bfChunkSize;
-        const geo = new THREE.PlaneGeometry(bfChunkSize, bfChunkSize, 22, 22);
+        const geo = new THREE.PlaneGeometry(bfChunkSize, bfChunkSize, 26, 26);
         geo.rotateX(-Math.PI / 2);
         const pos = geo.attributes.position;
         const uv = geo.attributes.uv;
+        const colors = new Float32Array(pos.count * 3);
         for (let i = 0; i < pos.count; i++) {
           const wx = pos.getX(i) + centerX;
           const wz = pos.getZ(i) + centerZ;
-          pos.setY(i, battlefieldGroundHeight(wx, wz));
+          const h = battlefieldGroundHeight(wx, wz);
+          pos.setY(i, h);
           uv.setXY(i, (wx + bfTotalSize * 0.5) / bfTotalSize, (wz + bfTotalSize * 0.5) / bfTotalSize);
+
+          const distRoad = Math.abs(wx);
+          const inCourtyard = Math.abs(wx) < 26 && wz > -36 && wz < 8;
+          if (h > 6.5) {
+            tmpTerraCol.copy(cSlope).lerp(cHillRock, Math.min(1, (h - 6.5) / 8));
+          } else if (h > 1.2) {
+            tmpTerraCol.copy(cMeadow).lerp(cSlope, Math.min(1, (h - 1.2) / 5.3));
+          } else if (inCourtyard || distRoad < 4.5) {
+            tmpTerraCol.copy(cMeadow).lerp(cArenaDirt, inCourtyard ? 0.58 : 0.72);
+          } else {
+            tmpTerraCol.copy(cMeadow);
+          }
+          colors[i * 3] = tmpTerraCol.r;
+          colors[i * 3 + 1] = tmpTerraCol.g;
+          colors[i * 3 + 2] = tmpTerraCol.b;
         }
+        geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
         geo.computeVertexNormals();
         geo.computeBoundingSphere();
         const mesh = new THREE.Mesh(geo, terrainMat);
         mesh.position.set(centerX, 0, centerZ);
         mesh.receiveShadow = true;
+        mesh.matrixAutoUpdate = false;
+        mesh.updateMatrix();
         scene.add(mesh);
         const sphere = geo.boundingSphere
           ? geo.boundingSphere.clone().translate(mesh.position)
@@ -559,29 +611,34 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
     // Subtle Siege Road leading straight to the Castle Gate
     const roadMat = new THREE.MeshStandardMaterial({
       map: textures.road,
-      roughness: 0.92,
+      normalMap: textures.roadNormal,
+      normalScale: new THREE.Vector2(0.65, 0.65),
+      roughness: 0.9,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
-    const roadGeo = new THREE.PlaneGeometry(5.5, 86);
+    const roadGeo = new THREE.PlaneGeometry(5.6, 88);
     roadGeo.rotateX(-Math.PI / 2);
     const roadMesh = new THREE.Mesh(roadGeo, roadMat);
-    roadMesh.position.set(0, 0.06, 15);
+    roadMesh.position.set(0, 0.08, 15);
     roadMesh.receiveShadow = true;
+    roadMesh.matrixAutoUpdate = false;
+    roadMesh.updateMatrix();
     scene.add(roadMesh);
 
-    // Perimeter Forests split into 4 frustum-culled quadrants
-    const treeProto = createTreePrototypes();
+    // Perimeter Multi-Tier Conifer Forests & Natural Boulders (frustum-culled quadrants)
+    const treeProto = createTreePrototypes(textures);
+    const rockProto = createRockPrototype(textures);
     const treeQuads: Array<Array<[number, number, number]>> = [[], [], [], []];
-    for (let i = 0; i < 96; i++) {
+    for (let i = 0; i < 110; i++) {
       const ang = (i * 2.39996) % (Math.PI * 2);
       const dist = 54 + ((i * 19) % 72);
       const tx = Math.cos(ang) * dist;
       const tz = Math.sin(ang) * dist;
       if (Math.abs(tx) < 16 && tz > 0) continue; // keep rear army approach clear
       const qIdx = (tx >= 0 ? 1 : 0) + (tz >= 0 ? 2 : 0);
-      treeQuads[qIdx].push([tx, tz, 0.78 + (i % 5) * 0.14]);
+      treeQuads[qIdx].push([tx, tz, 0.8 + (i % 5) * 0.14]);
     }
     const dummy = new THREE.Object3D();
     const tint = new THREE.Color();
@@ -596,8 +653,11 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       if (list.length === 0) continue;
       const tInst = new THREE.InstancedMesh(treeProto.trunkGeo, treeProto.trunkMat, list.length);
       const cInst = new THREE.InstancedMesh(treeProto.foliageGeo, treeProto.foliageMat, list.length);
-      tInst.castShadow = false;
-      cInst.castShadow = false;
+      tInst.castShadow = !isSoftwareGl;
+      cInst.castShadow = !isSoftwareGl;
+      cInst.receiveShadow = true;
+      tInst.matrixAutoUpdate = false;
+      cInst.matrixAutoUpdate = false;
       list.forEach(([tx, tz, sc], idx) => {
         dummy.position.set(tx, battlefieldGroundHeight(tx, tz), tz);
         dummy.rotation.y = (q * 50 + idx) * 0.7;
@@ -613,6 +673,8 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       if (cInst.instanceColor) cInst.instanceColor.needsUpdate = true;
       tInst.computeBoundingSphere();
       cInst.computeBoundingSphere();
+      tInst.updateMatrix();
+      cInst.updateMatrix();
       scene.add(tInst, cInst);
       bfForestChunks.push({
         tInst,
@@ -620,6 +682,28 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         sphere: cInst.boundingSphere ? cInst.boundingSphere.clone() : new THREE.Sphere(),
       });
     }
+
+    // Scattered Natural Boulders around battlefield flanks
+    const rockCount = 46;
+    const bfRocksInst = new THREE.InstancedMesh(rockProto.rockGeo, rockProto.rockMat, rockCount);
+    bfRocksInst.castShadow = false;
+    bfRocksInst.receiveShadow = true;
+    bfRocksInst.matrixAutoUpdate = false;
+    for (let i = 0; i < rockCount; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const rx = side * (38 + ((i * 13) % 34));
+      const rz = -56 + ((i * 23) % 116);
+      const sc = 0.65 + (i % 5) * 0.38;
+      dummy.position.set(rx, battlefieldGroundHeight(rx, rz) + sc * 0.22, rz);
+      dummy.rotation.set((i % 3) * 0.4, i * 1.1, (i % 4) * 0.3);
+      dummy.scale.set(sc * 1.25, sc * 0.85, sc);
+      dummy.updateMatrix();
+      bfRocksInst.setMatrixAt(i, dummy.matrix);
+    }
+    bfRocksInst.instanceMatrix.needsUpdate = true;
+    bfRocksInst.computeBoundingSphere();
+    bfRocksInst.updateMatrix();
+    scene.add(bfRocksInst);
 
     // 2. Build 3D Castle Fortress (Walls, Watchtowers, Gatehouse, Inner Keep)
     const castleGroup = new THREE.Group();
@@ -763,7 +847,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
     let enemySoldiers: SimSoldier[] = [];
     const projectiles: Projectile[] = [];
     const debrisPool: DebrisParticle[] = [];
-    const shockwaves: ShockwaveRing[] = [];
+    const stuckArrows: THREE.Mesh[] = [];
     const deploymentClickTargets: THREE.Object3D[] = [];
     const battalionOrders = new Map<string, { order: UnitOrder; targetX?: number; targetZ?: number }>();
 
@@ -807,6 +891,8 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
             refs,
             x: wx,
             z: wz,
+            vx: 0,
+            vz: 0,
             facing: cfg.facing,
             hp: uDef.hp,
             maxHp: uDef.hp,
@@ -816,9 +902,14 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
             retreating: false,
             animSeed: Math.random() * Math.PI * 2,
             stridePhase: 0,
+            wheelAngle: 0,
+            chargeMomentum: 0,
             attackAnim: 0,
+            hitRecoil: 0,
             kbX: 0,
             kbZ: 0,
+            kbY: 0,
+            posYOffset: 0,
           });
         }
 
@@ -871,6 +962,8 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
               refs,
               x: wx,
               z: wz,
+              vx: 0,
+              vz: 0,
               facing: Math.PI,
               hp: UNIT_DEFS.archer.hp,
               maxHp: UNIT_DEFS.archer.hp,
@@ -882,9 +975,14 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
               wallY,
               animSeed: Math.random() * Math.PI * 2,
               stridePhase: 0,
+              wheelAngle: 0,
+              chargeMomentum: 0,
               attackAnim: 0,
+              hitRecoil: 0,
               kbX: 0,
               kbZ: 0,
+              kbY: 0,
+              posYOffset: 0,
             });
           }
           if (courtyardArchers > 0) {
@@ -1010,6 +1108,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       spawnBattalionModels(configs, 'player', playerArmyColor, playerSoldiers);
       spawnEnemyForce();
       updateSelectionVisual(selectedIdRef.current);
+      rig.invalidateShadowMap();
     };
 
     const updateSelectionVisual = (id: string | null) => {
@@ -1109,6 +1208,8 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
     };
 
     syncDeploymentMeshes(battalionsRef.current);
+    rig.setShadowAutoUpdate(false);
+    rig.precompile();
 
     // Drag / Click Deployment & Live Battle Ground Ordering (with multi-touch pinch protection)
     const raycaster = new THREE.Raycaster();
@@ -1238,54 +1339,197 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       cameraPresetGoal = null;
     });
 
-    // Projectile, Debris & Shockwave geometry/materials
-    const arrowGeo = new THREE.CylinderGeometry(0.03, 0.03, 0.95, 4);
+    // Projectile, Debris, Smoke & Shockwave Object Pools (zero runtime allocations!)
+    const arrowGeo = new THREE.CylinderGeometry(0.032, 0.028, 1.05, 5);
     arrowGeo.rotateX(Math.PI / 2);
-    const arrowMat = new THREE.MeshBasicMaterial({ color: 0xe7dec8 });
-    const boulderGeo = new THREE.DodecahedronGeometry(0.55, 0);
-    const boulderMat = mats.darkStone;
+    const arrowMat = new THREE.MeshBasicMaterial({ color: 0xf1e6cc });
+    const boulderGeo = new THREE.DodecahedronGeometry(0.58, 1);
+    const boulderMat = mats.forgeGlow;
     const debrisGeo = new THREE.DodecahedronGeometry(0.24, 0);
-    const shockwaveGeo = new THREE.RingGeometry(0.4, 0.9, 24);
+    const craterGeo = new THREE.CircleGeometry(1.35, 16);
+    craterGeo.rotateX(-Math.PI / 2);
+    const craterMat = new THREE.MeshBasicMaterial({
+      color: 0x26201a,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const craterMeshes: THREE.Mesh[] = [];
+    const shockwaveGeo = new THREE.RingGeometry(0.4, 0.9, 20);
     shockwaveGeo.rotateX(-Math.PI / 2);
 
     let cameraShake = 0;
 
-    const spawnDebrisBurst = (x: number, y: number, z: number, count: number, isHeavy: boolean) => {
-      for (let i = 0; i < count; i++) {
-        const mat = i % 4 === 0 ? mats.forgeGlow : i % 2 === 0 ? mats.stone : mats.darkStone;
-        const m = new THREE.Mesh(debrisGeo, mat);
-        const sc = (isHeavy ? 0.7 : 0.45) + Math.random() * 0.85;
+    // Pre-allocated Smoke Sprite Pool (64 reusable sprites)
+    const MAX_SMOKE_POOL = 64;
+    const smokePoolSlots: Array<SmokePuff & { active: boolean }> = [];
+    for (let i = 0; i < MAX_SMOKE_POOL; i++) {
+      const mat = new THREE.SpriteMaterial({
+        map: textures.softParticle,
+        color: 0x6b645c,
+        transparent: true,
+        opacity: 0.5,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      effectsGroup.add(sprite);
+      smokePoolSlots.push({
+        sprite,
+        mat,
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        startScale: 1,
+        endScale: 2,
+        startOpacity: 0.5,
+        life: 0,
+        maxLife: 1,
+        active: false,
+      });
+    }
+    let nextSmokeSlot = 0;
+
+    // Pre-allocated Shockwave Ring Pool (8 reusable rings)
+    const MAX_SHOCKWAVE_POOL = 8;
+    const shockwavePoolSlots: Array<ShockwaveRing & { active: boolean }> = [];
+    for (let i = 0; i < MAX_SHOCKWAVE_POOL; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xf2bf6d,
+        transparent: true,
+        opacity: 0.82,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(shockwaveGeo, mat);
+      mesh.visible = false;
+      effectsGroup.add(mesh);
+      shockwavePoolSlots.push({ mesh, mat, life: 0, maxLife: 0.48, active: false });
+    }
+    let nextShockwaveSlot = 0;
+
+    // Pre-allocated Debris Mesh Pool (80 reusable chunks)
+    const freeDebrisMeshes: THREE.Mesh[] = [];
+    const freeArrowMeshes: THREE.Mesh[] = [];
+    const freeBoulderMeshes: THREE.Mesh[] = [];
+
+    const spawnSmokePuff = (
+      x: number,
+      y: number,
+      z: number,
+      colorHex: number,
+      startScale: number,
+      endScale: number,
+      startOpacity = 0.55,
+      vy = 2.6,
+      maxLife = 1.25,
+    ) => {
+      const sp = smokePoolSlots[nextSmokeSlot];
+      nextSmokeSlot = (nextSmokeSlot + 1) % MAX_SMOKE_POOL;
+      sp.active = true;
+      sp.x = x;
+      sp.y = y;
+      sp.z = z;
+      sp.vx = (Math.random() - 0.5) * 1.1;
+      sp.vy = vy + Math.random() * 1.1;
+      sp.vz = (Math.random() - 0.5) * 1.1;
+      sp.startScale = startScale;
+      sp.endScale = endScale;
+      sp.startOpacity = startOpacity;
+      sp.life = 0;
+      sp.maxLife = maxLife;
+      sp.mat.color.setHex(colorHex);
+      sp.mat.opacity = startOpacity;
+      sp.sprite.position.set(x, y, z);
+      sp.sprite.scale.setScalar(startScale);
+      sp.sprite.visible = true;
+    };
+
+    const spawnDebrisBurst = (
+      x: number,
+      y: number,
+      z: number,
+      count: number,
+      isHeavy: boolean,
+      leaveCrater = false,
+    ) => {
+      const capCount = debrisPool.length > 72 ? Math.min(4, count) : count;
+      for (let i = 0; i < capCount; i++) {
+        const mat = i % 4 === 0 ? mats.forgeGlow : i % 2 === 0 ? mats.stone : mats.darkWood;
+        let m = freeDebrisMeshes.pop();
+        if (!m) {
+          m = new THREE.Mesh(debrisGeo, mat);
+          m.castShadow = false;
+          effectsGroup.add(m);
+        } else {
+          m.material = mat;
+        }
+        const sc = (isHeavy ? 0.72 : 0.44) + Math.random() * 0.88;
         m.scale.setScalar(sc);
         m.position.set(x, y + 0.3, z);
-        effectsGroup.add(m);
+        m.visible = true;
         const ang = Math.random() * Math.PI * 2;
-        const spd = (isHeavy ? 5 : 3) + Math.random() * (isHeavy ? 8.5 : 4.5);
+        const spd = (isHeavy ? 5.2 : 3.0) + Math.random() * (isHeavy ? 9.0 : 4.8);
         debrisPool.push({
           mesh: m,
           x,
           y: y + 0.3,
           z,
           vx: Math.cos(ang) * spd,
-          vy: (isHeavy ? 5.5 : 3.2) + Math.random() * 6.5,
+          vy: (isHeavy ? 6.0 : 3.4) + Math.random() * 6.8,
           vz: Math.sin(ang) * spd,
-          rx: (Math.random() - 0.5) * 14,
-          rz: (Math.random() - 0.5) * 14,
+          rx: (Math.random() - 0.5) * 16,
+          rz: (Math.random() - 0.5) * 16,
           life: 0,
-          maxLife: 0.75 + Math.random() * 0.55,
+          maxLife: 0.8 + Math.random() * 0.6,
+          baseScale: sc,
         });
       }
       if (isHeavy) {
-        const swMat = new THREE.MeshBasicMaterial({
-          color: 0xe5b878,
-          transparent: true,
-          opacity: 0.85,
-          side: THREE.DoubleSide,
-        });
-        const swMesh = new THREE.Mesh(shockwaveGeo, swMat);
-        swMesh.position.set(x, battlefieldGroundHeight(x, z) + 0.24, z);
-        effectsGroup.add(swMesh);
-        shockwaves.push({ mesh: swMesh, mat: swMat, life: 0, maxLife: 0.45 });
-        cameraShake = Math.min(0.65, cameraShake + 0.34);
+        for (let s = 0; s < 3; s++) {
+          spawnSmokePuff(
+            x + (Math.random() - 0.5) * 1.4,
+            y + 0.4,
+            z + (Math.random() - 0.5) * 1.4,
+            s === 0 ? 0xff9248 : 0x6b645c,
+            1.2,
+            4.6,
+            0.55,
+            2.8 + s * 0.5,
+            1.4,
+          );
+        }
+        const sw = shockwavePoolSlots[nextShockwaveSlot];
+        nextShockwaveSlot = (nextShockwaveSlot + 1) % MAX_SHOCKWAVE_POOL;
+        sw.active = true;
+        sw.life = 0;
+        sw.mesh.position.set(x, battlefieldGroundHeight(x, z) + 0.24, z);
+        sw.mesh.scale.setScalar(1);
+        sw.mat.opacity = 0.82;
+        sw.mesh.visible = true;
+        cameraShake = Math.min(0.75, cameraShake + 0.36);
+
+        if (leaveCrater) {
+          if (craterMeshes.length >= 24) {
+            const oldC = craterMeshes.shift()!;
+            oldC.position.set(x, battlefieldGroundHeight(x, z) + 0.06, z);
+            craterMeshes.push(oldC);
+          } else {
+            const crater = new THREE.Mesh(craterGeo, craterMat);
+            crater.castShadow = false;
+            crater.matrixAutoUpdate = false;
+            crater.position.set(x, battlefieldGroundHeight(x, z) + 0.06, z);
+            crater.updateMatrix();
+            effectsGroup.add(crater);
+            craterMeshes.push(crater);
+          }
+        }
       }
     };
 
@@ -1300,15 +1544,21 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       isBoulder: boolean,
       targetSide: 'player' | 'enemy',
     ) => {
-      const mesh = new THREE.Mesh(
-        isBoulder ? boulderGeo : arrowGeo,
-        isBoulder ? boulderMat : arrowMat,
-      );
+      const pool = isBoulder ? freeBoulderMeshes : freeArrowMeshes;
+      let mesh = pool.pop();
+      if (!mesh) {
+        mesh = new THREE.Mesh(
+          isBoulder ? boulderGeo : arrowGeo,
+          isBoulder ? boulderMat : arrowMat,
+        );
+        mesh.castShadow = false;
+        projectilesGroup.add(mesh);
+      }
       mesh.position.set(sx, sy, sz);
-      projectilesGroup.add(mesh);
+      mesh.visible = true;
       const dist = Math.hypot(ex - sx, ez - sz);
       const gravity = isBoulder ? 24 : 18;
-      const dur = Math.max(0.42, dist / (isBoulder ? 22 : 34));
+      const dur = Math.max(0.42, dist / (isBoulder ? 21 : 34));
       const vx = (ex - sx) / dur;
       const vz = (ez - sz) / dur;
       const vy = (ey - sy + 0.5 * gravity * dur * dur) / dur;
@@ -1325,6 +1575,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         isBoulder,
         targetSide,
         age: 0,
+        trailAccum: 0,
       });
     };
 
@@ -1360,8 +1611,23 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       castleGroup.remove(st.mesh);
       castleGroup.add(ruined);
       st.mesh = ruined;
-      spawnDebrisBurst(st.x, battlefieldGroundHeight(st.x, st.z) + 2.0, st.z, 18, true);
-      tacticalAudio.playSiegeImpact();
+      const baseY = battlefieldGroundHeight(st.x, st.z);
+      spawnDebrisBurst(st.x, baseY + 2.2, st.z, 22, true, true);
+      for (let p = 0; p < 5; p++) {
+        spawnSmokePuff(
+          st.x + (Math.random() - 0.5) * 3.0,
+          baseY + 1.5 + p * 0.6,
+          st.z + (Math.random() - 0.5) * 3.0,
+          0x4a4540,
+          2.0,
+          6.8,
+          0.62,
+          3.1,
+          2.2,
+        );
+      }
+      cameraShake = Math.min(0.85, cameraShake + 0.55);
+      tacticalAudio.playCollapse();
     };
 
     const damageStructureVisual = (st: SimStructure) => {
@@ -1448,8 +1714,15 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       setBattleOutcome(summary);
     };
 
+    let bfFrameCounter = 0;
+    const bfLabelCache = new WeakMap<
+      HTMLElement,
+      { vis: boolean; x: number; y: number; pct: number }
+    >();
+
     const tick = () => {
       if (disposed) return;
+      bfFrameCounter++;
       const dt = Math.min(0.06, clock.getDelta());
       const elapsed = clock.elapsedTime;
       soundCooldown = Math.max(0, soundCooldown - dt);
@@ -1502,15 +1775,40 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       // REAL-TIME BATTLEFIELD COMBAT SIMULATION
       // =====================================================
       if (phaseRef.current === 'fighting') {
-        const alivePlayers = playerSoldiers.filter((s) => s.alive);
-        const aliveEnemies = enemySoldiers.filter((s) => s.alive);
-        const gateStruct = simStructures.find((s) => s.type === 'gate');
-        const keepStruct = simStructures.find((s) => s.type === 'keep');
+        let alivePlayerCount = 0;
+        for (let i = 0; i < playerSoldiers.length; i++) {
+          if (playerSoldiers[i].alive) alivePlayerCount++;
+        }
+        let aliveEnemyCount = 0;
+        for (let i = 0; i < enemySoldiers.length; i++) {
+          if (enemySoldiers[i].alive) aliveEnemyCount++;
+        }
+
+        let gateStruct: SimStructure | null = null;
+        let keepStruct: SimStructure | null = null;
+        let firstWallStruct: SimStructure | null = null;
+        let firstTowerStruct: SimStructure | null = null;
+        for (let i = 0; i < simStructures.length; i++) {
+          const st = simStructures[i];
+          if (st.type === 'gate') gateStruct = st;
+          else if (st.type === 'keep') keepStruct = st;
+          if (!st.destroyed) {
+            if (!firstWallStruct && st.type === 'wall') firstWallStruct = st;
+            if (!firstTowerStruct && st.type === 'tower') firstTowerStruct = st;
+          }
+        }
+        const intactGate = gateStruct && !gateStruct.destroyed ? gateStruct : null;
+        const intactKeep = keepStruct && !keepStruct.destroyed ? keepStruct : null;
 
         // Morale check: severely outnumbered ground enemies retreat toward their side
-        if (aliveEnemies.length > 0 && aliveEnemies.length <= Math.max(2, enemySoldiers.length * 0.16) && alivePlayers.length > aliveEnemies.length * 2.5) {
-          for (const e of aliveEnemies) {
-            if (!e.onWall) e.retreating = true;
+        if (
+          aliveEnemyCount > 0 &&
+          aliveEnemyCount <= Math.max(2, enemySoldiers.length * 0.16) &&
+          alivePlayerCount > aliveEnemyCount * 2.5
+        ) {
+          for (let i = 0; i < enemySoldiers.length; i++) {
+            const e = enemySoldiers[i];
+            if (e.alive && !e.onWall) e.retreating = true;
           }
         }
 
@@ -1630,23 +1928,14 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
             let targetStruct: SimStructure | null = null;
             if (isFortressAttackerSide) {
               if (s.unitType === 'ram') {
-                targetStruct =
-                  (gateStruct && !gateStruct.destroyed ? gateStruct : null) ||
-                  simStructures.find((st) => !st.destroyed && st.type === 'wall') ||
-                  (keepStruct && !keepStruct.destroyed ? keepStruct : null);
+                targetStruct = intactGate || firstWallStruct || intactKeep;
               } else if (s.unitType === 'catapult') {
-                targetStruct =
-                  simStructures.find((st) => !st.destroyed && st.type === 'tower') ||
-                  (gateStruct && !gateStruct.destroyed ? gateStruct : null) ||
-                  simStructures.find((st) => !st.destroyed && st.type === 'wall') ||
-                  (keepStruct && !keepStruct.destroyed ? keepStruct : null);
+                targetStruct = firstTowerStruct || intactGate || firstWallStruct || intactKeep;
               } else if (
                 orderInfo.order === 'siege' ||
-                (!nearestOpp && keepStruct && !keepStruct.destroyed)
+                (!nearestOpp && intactKeep)
               ) {
-                targetStruct =
-                  (gateStruct && !gateStruct.destroyed ? gateStruct : null) ||
-                  (keepStruct && !keepStruct.destroyed ? keepStruct : null);
+                targetStruct = intactGate || intactKeep;
               }
             }
 
@@ -1822,12 +2111,41 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                     citadelBonus;
                   const finalDmg = Math.max(4, dmg - oppDef * 0.45);
                   nearestOpp.hp -= finalDmg;
-                  if (s.unitType === 'cavalry' && !nearestOpp.onWall) {
+                  nearestOpp.hitRecoil = 1.0;
+
+                  if (nearestOpp.unitType === 'shield_warrior' && Math.random() < 0.55) {
+                    spawnDebrisBurst(
+                      (s.x + nearestOpp.x) * 0.5,
+                      battlefieldGroundHeight(nearestOpp.x, nearestOpp.z) + 1.25,
+                      (s.z + nearestOpp.z) * 0.5,
+                      3,
+                      false,
+                    );
+                    if (soundCooldown <= 0) {
+                      tacticalAudio.playShieldBlock();
+                      soundCooldown = 0.14;
+                    }
+                  }
+
+                  // Kinetic momentum impulse on melee impact (heavier for charging cavalry & heavy infantry)
+                  if (!nearestOpp.onWall) {
                     const kdx = nearestOpp.x - s.x;
                     const kdz = nearestOpp.z - s.z;
                     const kLen = Math.max(0.1, Math.hypot(kdx, kdz));
-                    nearestOpp.kbX += (kdx / kLen) * 5.2;
-                    nearestOpp.kbZ += (kdz / kLen) * 5.2;
+                    if (s.unitType === 'cavalry') {
+                      const impulse = 5.0 + s.chargeMomentum * 4.5;
+                      nearestOpp.kbX += (kdx / kLen) * impulse;
+                      nearestOpp.kbZ += (kdz / kLen) * impulse;
+                      nearestOpp.kbY = Math.max(nearestOpp.kbY, 2.2 + s.chargeMomentum * 1.4);
+                      if (s.chargeMomentum > 0.45 && soundCooldown <= 0) {
+                        tacticalAudio.playCavalryCharge();
+                        soundCooldown = 0.2;
+                      }
+                      s.chargeMomentum *= 0.35;
+                    } else if (s.unitType === 'heavy_infantry') {
+                      nearestOpp.kbX += (kdx / kLen) * 2.4;
+                      nearestOpp.kbZ += (kdz / kLen) * 2.4;
+                    }
                   }
                   if (nearestOpp.hp <= 0) {
                     nearestOpp.alive = false;
@@ -1859,14 +2177,17 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                   s.attackCooldown = s.unitType === 'ram' ? 1.35 : 1.0;
                   applyStructureDamage(targetStruct, uDef.siegeDamage);
                   if (s.unitType === 'ram') {
+                    // Kinetic ram recoil backwards
+                    s.kbX -= Math.sin(-s.facing) * 1.4;
+                    s.kbZ -= Math.cos(-s.facing) * 1.4;
                     spawnDebrisBurst(
                       targetStruct.x,
                       battlefieldGroundHeight(targetStruct.x, targetStruct.z) + 1.8,
                       targetStruct.z + targetStruct.radius * 0.6,
-                      7,
+                      8,
                       false,
                     );
-                    cameraShake = Math.min(0.45, cameraShake + 0.14);
+                    cameraShake = Math.min(0.5, cameraShake + 0.16);
                   }
                   if (soundCooldown <= 0) {
                     tacticalAudio.playSiegeImpact();
@@ -1886,32 +2207,84 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                   s.z >= -13.5 &&
                   s.z <= -9.8;
                 const spdMult = inSpikes ? 0.58 : 1.0;
-                const vx = (dx / dist) * uDef.speed * spdMult;
-                const vz = (dz / dist) * uDef.speed * spdMult;
-                s.x += vx * dt;
-                s.z += vz * dt;
-                s.facing = Math.atan2(-vx, -vz);
-                s.stridePhase += dt * uDef.speed * spdMult * 3.1;
+                if (s.unitType === 'cavalry') {
+                  s.chargeMomentum = Math.min(1, s.chargeMomentum + dt * 0.65);
+                }
+                const targetVx = (dx / dist) * uDef.speed * spdMult * (1 + s.chargeMomentum * 0.22);
+                const targetVz = (dz / dist) * uDef.speed * spdMult * (1 + s.chargeMomentum * 0.22);
+                const accel = Math.min(1, dt * 8);
+                s.vx += (targetVx - s.vx) * accel;
+                s.vz += (targetVz - s.vz) * accel;
+                s.x += s.vx * dt;
+                s.z += s.vz * dt;
+                s.facing = Math.atan2(-s.vx, -s.vz);
+                const moveMag = Math.hypot(s.vx, s.vz);
+                s.stridePhase += dt * moveMag * 3.1;
+                s.wheelAngle += moveMag * dt * 2.2;
+                if (s.unitType === 'cavalry' && Math.random() < dt * 2.4) {
+                  spawnSmokePuff(
+                    s.x,
+                    battlefieldGroundHeight(s.x, s.z) + 0.22,
+                    s.z,
+                    0xb8ab90,
+                    0.35,
+                    1.15,
+                    0.28,
+                    0.7,
+                    0.55,
+                  );
+                }
               }
+            } else {
+              s.vx *= Math.exp(-8 * dt);
+              s.vz *= Math.exp(-8 * dt);
+              s.chargeMomentum = Math.max(0, s.chargeMomentum - dt * 1.4);
             }
 
+            // Knockback & vertical hop physics
             if (Math.abs(s.kbX) > 0.02 || Math.abs(s.kbZ) > 0.02) {
               s.x += s.kbX * dt;
               s.z += s.kbZ * dt;
-              const damp = Math.exp(-6.5 * dt);
+              const damp = Math.exp(-6.2 * dt);
               s.kbX *= damp;
               s.kbZ *= damp;
             }
+            if (s.posYOffset > 0 || s.kbY > 0) {
+              s.kbY -= 22 * dt;
+              s.posYOffset += s.kbY * dt;
+              if (s.posYOffset <= 0) {
+                s.posYOffset = 0;
+                s.kbY = 0;
+              }
+            }
+            s.hitRecoil = Math.max(0, s.hitRecoil - dt * 5.0);
 
+            // Solid intact fortress structure boundary collision
+            for (let si = 0; si < simStructures.length; si++) {
+              const st = simStructures[si];
+              if (st.destroyed) continue;
+              const rx = s.x - st.x;
+              const rz = s.z - st.z;
+              const minR = st.radius + (s.unitType === 'cavalry' ? 0.65 : 0.42);
+              const dSq = rx * rx + rz * rz;
+              if (dSq > 0.0001 && dSq < minR * minR) {
+                const d = Math.sqrt(dSq);
+                s.x = st.x + (rx / d) * minR;
+                s.z = st.z + (rz / d) * minR;
+              }
+            }
+
+            // Same-side unit separation
             for (let k = i + 1; k < Math.min(actors.length, i + 10); k++) {
               const other = actors[k];
               if (!other.alive || other.onWall) continue;
               const sx = s.x - other.x;
               const sz = s.z - other.z;
               const dSq = sx * sx + sz * sz;
-              if (dSq > 0.0001 && dSq < 0.85) {
+              const sepDist = s.unitType === 'cavalry' || s.unitType === 'ram' || s.unitType === 'catapult' ? 1.45 : 0.85;
+              if (dSq > 0.0001 && dSq < sepDist * sepDist) {
                 const d = Math.sqrt(dSq);
-                const push = (0.92 - d) * 0.5;
+                const push = (sepDist - d) * 0.48;
                 s.x += (sx / d) * push;
                 s.z += (sz / d) * push;
                 other.x -= (sx / d) * push;
@@ -1919,27 +2292,62 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
               }
             }
 
+            // Cross-side solid melee clash separation (prevent troops overlapping inside enemies)
+            if (nearestOpp && !nearestOpp.onWall && nearestOppDist < 0.72 && nearestOppDist > 0.01) {
+              const overlap = (0.74 - nearestOppDist) * 0.45;
+              const cx = (s.x - nearestOpp.x) / nearestOppDist;
+              const cz = (s.z - nearestOpp.z) / nearestOppDist;
+              s.x += cx * overlap;
+              s.z += cz * overlap;
+              nearestOpp.x -= cx * overlap;
+              nearestOpp.z -= cz * overlap;
+            }
+
             const gy = battlefieldGroundHeight(s.x, s.z);
-            s.refs.root.position.set(s.x, gy, s.z);
+            s.refs.root.position.set(s.x, gy + s.posYOffset, s.z);
             s.refs.root.rotation.y = s.facing;
 
-            const stride = moveX !== null ? Math.sin(s.stridePhase + s.animSeed) * 0.52 : 0;
+            const isMoving = moveX !== null || Math.abs(s.vx) > 0.22 || Math.abs(s.vz) > 0.22;
+            // Terrain slope pitch alignment for moving cavalry & siege rigs
+            if (isMoving && (s.unitType === 'cavalry' || s.unitType === 'ram' || s.unitType === 'catapult')) {
+              const fdx = -Math.sin(s.facing) * 0.8;
+              const fdz = -Math.cos(s.facing) * 0.8;
+              const hFront = battlefieldGroundHeight(s.x + fdx, s.z + fdz);
+              const hBack = battlefieldGroundHeight(s.x - fdx, s.z - fdz);
+              s.refs.root.rotation.x = Math.atan2(hFront - hBack, 1.6) * 0.65;
+            }
+            const stride = isMoving ? Math.sin(s.stridePhase + s.animSeed) * 0.52 : 0;
             s.refs.leftLeg.rotation.x = stride;
             s.refs.rightLeg.rotation.x = -stride;
 
+            if (s.refs.bodyGroup) {
+              const breathe = Math.sin(elapsed * 2.8 + s.animSeed) * 0.03;
+              const lunge = Math.sin(s.attackAnim * Math.PI) * 0.22;
+              s.refs.bodyGroup.rotation.x = lunge - s.hitRecoil * 0.25 + (isMoving ? 0.08 : 0);
+              s.refs.bodyGroup.position.y = 0.78 + breathe;
+            }
+            if (s.refs.cape) {
+              s.refs.cape.rotation.x = 0.16 + (isMoving ? 0.32 : 0) + Math.sin(elapsed * 5.2 + s.animSeed) * 0.1;
+            }
+            if (s.refs.wheels) {
+              for (let wi = 0; wi < s.refs.wheels.length; wi++) {
+                s.refs.wheels[wi].rotation.x = -s.wheelAngle;
+              }
+            }
+
             if (s.refs.horseLegs) {
-              s.refs.horseLegs[0].rotation.x = stride * 1.15;
-              s.refs.horseLegs[1].rotation.x = -stride * 1.15;
-              s.refs.horseLegs[2].rotation.x = -stride * 1.15;
-              s.refs.horseLegs[3].rotation.x = stride * 1.15;
+              s.refs.horseLegs[0].rotation.x = stride * 1.18;
+              s.refs.horseLegs[1].rotation.x = -stride * 1.18;
+              s.refs.horseLegs[2].rotation.x = -stride * 1.18;
+              s.refs.horseLegs[3].rotation.x = stride * 1.18;
             }
             if (s.refs.ramLog) {
-              s.refs.ramLog.position.z = 0.1 - Math.sin(s.attackAnim * Math.PI) * 0.8;
+              s.refs.ramLog.position.z = 0.1 - Math.sin(s.attackAnim * Math.PI) * 0.88;
             } else if (s.refs.catapultArm) {
-              s.refs.catapultArm.rotation.x = -Math.sin(s.attackAnim * Math.PI) * 0.9;
+              s.refs.catapultArm.rotation.x = -Math.sin(s.attackAnim * Math.PI) * 0.95;
             } else {
-              s.refs.weaponArm.rotation.x = -Math.sin(s.attackAnim * Math.PI) * 1.45 - stride * 0.25;
-              s.refs.shieldArm.rotation.x = orderInfo.order === 'defend' ? -0.65 : -0.2;
+              s.refs.weaponArm.rotation.x = -Math.sin(s.attackAnim * Math.PI) * 1.48 - stride * 0.25;
+              s.refs.shieldArm.rotation.x = orderInfo.order === 'defend' ? -0.68 : -0.22;
             }
           }
         };
@@ -1947,7 +2355,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         updateArmySide(playerSoldiers, enemySoldiers, true);
         updateArmySide(enemySoldiers, playerSoldiers, false);
 
-        // Update Flying Arrows & Ballistic Catapult Boulders with True Collision Physics
+        // Update Flying Arrows & Ballistic Catapult Boulders with Smoke Trails & True Collision Physics
         for (let i = projectiles.length - 1; i >= 0; i--) {
           const p = projectiles[i];
           p.age += dt;
@@ -1957,8 +2365,13 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
           p.z += p.vz * dt;
           p.mesh.position.set(p.x, p.y, p.z);
           if (p.isBoulder) {
-            p.mesh.rotation.x += dt * 7;
-            p.mesh.rotation.z += dt * 5;
+            p.mesh.rotation.x += dt * 7.5;
+            p.mesh.rotation.z += dt * 5.5;
+            p.trailAccum += dt;
+            if (p.trailAccum >= 0.055) {
+              p.trailAccum = 0;
+              spawnSmokePuff(p.x, p.y, p.z, 0x706254, 0.55, 1.85, 0.42, 0.85, 0.65);
+            }
           } else {
             p.mesh.lookAt(p.x + p.vx, p.y + p.vy, p.z + p.vz);
           }
@@ -1971,11 +2384,15 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
             for (let si = 0; si < simStructures.length; si++) {
               const st = simStructures[si];
               if (st.destroyed) continue;
-              const hDist = Math.hypot(p.x - st.x, p.z - st.z);
-              const stTopY = battlefieldGroundHeight(st.x, st.z) + st.height;
-              if (hDist <= st.radius + (p.isBoulder ? 1.5 : 0.4) && p.y <= stTopY) {
-                directStructHit = st;
-                break;
+              const dx = p.x - st.x;
+              const dz = p.z - st.z;
+              const rLimit = st.radius + (p.isBoulder ? 1.5 : 0.4);
+              if (dx * dx + dz * dz <= rLimit * rLimit) {
+                const stTopY = battlefieldGroundHeight(st.x, st.z) + st.height;
+                if (p.y <= stTopY) {
+                  directStructHit = st;
+                  break;
+                }
               }
             }
           }
@@ -1983,7 +2400,9 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
           const groundY = battlefieldGroundHeight(p.x, p.z);
           if (directStructHit || p.y <= groundY + 0.15 || p.age > 5.0) {
             const impactY = directStructHit ? Math.max(groundY + 0.6, p.y) : groundY + 0.2;
-            projectilesGroup.remove(p.mesh);
+            p.mesh.visible = false;
+            if (p.isBoulder) freeBoulderMeshes.push(p.mesh);
+            else freeArrowMeshes.push(p.mesh);
             projectiles.splice(i, 1);
 
             if (p.isBoulder) {
@@ -1992,7 +2411,8 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                 applyStructureDamage(directStructHit, p.damage);
                 hitFortress = true;
               }
-              for (const st of simStructures) {
+              for (let si = 0; si < simStructures.length; si++) {
+                const st = simStructures[si];
                 if (st.destroyed || st === directStructHit) continue;
                 const d = Math.hypot(st.x - p.x, st.z - p.z);
                 if (d < st.radius + 6.5) {
@@ -2001,43 +2421,72 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                   hitFortress = true;
                 }
               }
-              spawnDebrisBurst(p.x, impactY, p.z, hitFortress ? 12 : 8, true);
+              spawnDebrisBurst(p.x, impactY, p.z, hitFortress ? 14 : 9, true, !directStructHit);
               tacticalAudio.playSiegeImpact();
 
               const list = p.targetSide === 'enemy' ? enemySoldiers : playerSoldiers;
-              for (const s of list) {
+              for (let li = 0; li < list.length; li++) {
+                const s = list[li];
                 if (!s.alive) continue;
-                const d = Math.hypot(s.x - p.x, s.z - p.z);
-                if (d < 4.8) {
-                  const falloff = 1 - d / 4.8;
-                  s.hp -= p.damage * 0.55 * falloff;
+                const dx = s.x - p.x;
+                const dz = s.z - p.z;
+                const dSq = dx * dx + dz * dz;
+                if (dSq < 5.2 * 5.2) {
+                  const d = Math.sqrt(dSq);
+                  const falloff = 1 - d / 5.2;
+                  s.hp -= p.damage * 0.58 * falloff;
                   if (!s.onWall && d > 0.05) {
-                    s.kbX += ((s.x - p.x) / d) * (6.5 * falloff);
-                    s.kbZ += ((s.z - p.z) / d) * (6.5 * falloff);
+                    s.kbX += (dx / d) * (7.2 * falloff);
+                    s.kbZ += (dz / d) * (7.2 * falloff);
+                    s.kbY = Math.max(s.kbY, 3.6 * falloff);
                   }
                   if (s.hp <= 0) s.alive = false;
                 }
               }
             } else {
+              let hitSoldier = false;
               const list = p.targetSide === 'enemy' ? enemySoldiers : playerSoldiers;
-              for (const s of list) {
-                if (s.alive && Math.hypot(s.x - p.x, s.z - p.z) < 1.35) {
+              for (let li = 0; li < list.length; li++) {
+                const s = list[li];
+                if (!s.alive) continue;
+                const dx = s.x - p.x;
+                const dz = s.z - p.z;
+                if (dx * dx + dz * dz < 1.35 * 1.35) {
                   const shieldBlock = s.unitType === 'shield_warrior' ? 0.45 : 1.0;
                   s.hp -= p.damage * shieldBlock;
+                  s.hitRecoil = 0.7;
                   if (s.hp <= 0) s.alive = false;
+                  hitSoldier = true;
                   break;
                 }
+              }
+              // Missed ground arrows stick visually into terrain up to pool cap
+              if (!hitSoldier && !directStructHit && p.y <= groundY + 0.25) {
+                let stuck: THREE.Mesh;
+                if (stuckArrows.length >= 42) {
+                  stuck = stuckArrows.shift()!;
+                } else {
+                  stuck = new THREE.Mesh(arrowGeo, arrowMat);
+                  stuck.castShadow = false;
+                  stuck.matrixAutoUpdate = false;
+                  effectsGroup.add(stuck);
+                }
+                stuck.position.set(p.x, groundY + 0.14, p.z);
+                stuck.lookAt(p.x + p.vx, groundY + 0.14 + p.vy, p.z + p.vz);
+                stuck.updateMatrix();
+                stuckArrows.push(stuck);
               }
             }
           }
         }
 
-        // Update Bouncing Stone Debris Chunks
+        // Update Bouncing Stone Debris Chunks (recycled into pool)
         for (let i = debrisPool.length - 1; i >= 0; i--) {
           const d = debrisPool[i];
           d.life += dt;
           if (d.life >= d.maxLife) {
-            effectsGroup.remove(d.mesh);
+            d.mesh.visible = false;
+            freeDebrisMeshes.push(d.mesh);
             debrisPool.splice(i, 1);
             continue;
           }
@@ -2048,25 +2497,45 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
           const gy = battlefieldGroundHeight(d.x, d.z) + 0.14;
           if (d.y < gy) {
             d.y = gy;
-            d.vy = Math.abs(d.vy) * 0.45;
+            d.vy = Math.abs(d.vy) * 0.44;
             d.vx *= 0.72;
             d.vz *= 0.72;
           }
           d.mesh.position.set(d.x, d.y, d.z);
           d.mesh.rotation.x += d.rx * dt;
           d.mesh.rotation.z += d.rz * dt;
-          const fadeScale = Math.max(0.05, 1 - d.life / d.maxLife);
+          const fadeScale = d.baseScale * Math.max(0.05, 1 - d.life / d.maxLife);
           d.mesh.scale.setScalar(fadeScale);
         }
 
-        // Update Impact Shockwaves
-        for (let i = shockwaves.length - 1; i >= 0; i--) {
-          const sw = shockwaves[i];
+        // Update Expanding Smoke & Dust Puffs (zero-allocation sprite pool)
+        for (let i = 0; i < MAX_SMOKE_POOL; i++) {
+          const sp = smokePoolSlots[i];
+          if (!sp.active) continue;
+          sp.life += dt;
+          if (sp.life >= sp.maxLife) {
+            sp.active = false;
+            sp.sprite.visible = false;
+            continue;
+          }
+          const t = sp.life / sp.maxLife;
+          sp.x += sp.vx * dt;
+          sp.y += sp.vy * dt;
+          sp.z += sp.vz * dt;
+          sp.vy *= Math.exp(-0.9 * dt);
+          sp.sprite.position.set(sp.x, sp.y, sp.z);
+          sp.sprite.scale.setScalar(THREE.MathUtils.lerp(sp.startScale, sp.endScale, t));
+          sp.mat.opacity = sp.startOpacity * (1 - t) * (1 - t);
+        }
+
+        // Update Impact Shockwaves (zero-allocation pool)
+        for (let i = 0; i < MAX_SHOCKWAVE_POOL; i++) {
+          const sw = shockwavePoolSlots[i];
+          if (!sw.active) continue;
           sw.life += dt;
           if (sw.life >= sw.maxLife) {
-            effectsGroup.remove(sw.mesh);
-            sw.mat.dispose();
-            shockwaves.splice(i, 1);
+            sw.active = false;
+            sw.mesh.visible = false;
             continue;
           }
           const t = sw.life / sw.maxLife;
@@ -2078,8 +2547,10 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         hudSyncAccum += dt;
         if (hudSyncAccum > 0.25) {
           hudSyncAccum = 0;
-          const pAlive = playerSoldiers.filter((s) => s.alive).length;
-          const eAlive = enemySoldiers.filter((s) => s.alive).length;
+          let pAlive = 0;
+          for (let i = 0; i < playerSoldiers.length; i++) if (playerSoldiers[i].alive) pAlive++;
+          let eAlive = 0;
+          for (let i = 0; i < enemySoldiers.length; i++) if (enemySoldiers[i].alive) eAlive++;
           const gatePct = gateStruct
             ? Math.max(0, Math.round((gateStruct.hp / gateStruct.maxHp) * 100))
             : 0;
@@ -2142,7 +2613,17 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         st.mesh.visible = _bfFrustum.intersectsSphere(_structSphere);
       }
 
-      gateTorchLight.intensity = 9 + Math.sin(elapsed * 9.5) * 1.8;
+      gateTorchLight.intensity = 9.5 + Math.sin(elapsed * 9.5) * 2.0 + Math.cos(elapsed * 17.3) * 0.8;
+      rig.updateSky(dt);
+      const sunMoved = rig.updateSunTarget(controls.target.x, controls.target.z);
+      // Pace shadows smartly: static during deploy unless panning, every frame (or half-rate if adaptive low FPS) during fight
+      if (phaseRef.current === 'fighting') {
+        if (!rig.isAdaptiveLowFps() || bfFrameCounter % 2 === 0 || sunMoved) {
+          rig.invalidateShadowMap();
+        }
+      } else if (sunMoved) {
+        rig.invalidateShadowMap();
+      }
 
       // Apply transient camera shake for siege impacts without drifting OrbitControls
       let shakeX = 0;
@@ -2157,51 +2638,74 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         cameraShake = 0;
       }
 
-      renderer.render(scene, camera);
+      rig.renderFrame();
 
       if (shakeX !== 0 || shakeY !== 0) {
         camera.position.x -= shakeX;
         camera.position.y -= shakeY;
       }
 
-      // Project Live Castle Structure HP Bars directly to DOM
-      const vw = container.clientWidth;
-      const vh = container.clientHeight;
+      // Project Live Castle Structure HP Bars using cached viewport size & DOM diffing
+      const { width: vw, height: vh } = rig.getViewportSize();
       for (let i = 0; i < simStructures.length; i++) {
         const st = simStructures[i];
         const el = structLabelRefs.current[st.id];
         if (!el) continue;
+        let lc = bfLabelCache.get(el);
+        if (!lc) {
+          lc = { vis: false, x: -9999, y: -9999, pct: -1 };
+          bfLabelCache.set(el, lc);
+        }
         const showBar =
           !st.destroyed &&
           (st.type === 'gate' || st.type === 'keep' || st.type === 'tower' || st.hp < st.maxHp);
         if (!showBar) {
-          el.style.display = 'none';
+          if (lc.vis) {
+            el.style.display = 'none';
+            lc.vis = false;
+          }
           continue;
         }
         _projVec
           .set(st.x, battlefieldGroundHeight(st.x, st.z) + st.height + 1.2, st.z)
           .project(camera);
         if (_projVec.z < -1 || _projVec.z > 1) {
-          el.style.display = 'none';
+          if (lc.vis) {
+            el.style.display = 'none';
+            lc.vis = false;
+          }
           continue;
         }
         const sx = (_projVec.x * 0.5 + 0.5) * vw;
         const sy = (-_projVec.y * 0.5 + 0.5) * vh;
         if (sx < -60 || sx > vw + 60 || sy < 52 || sy > vh - 50) {
-          el.style.display = 'none';
+          if (lc.vis) {
+            el.style.display = 'none';
+            lc.vis = false;
+          }
           continue;
         }
-        el.style.display = 'flex';
-        el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
-        const pct = Math.max(0, Math.round((st.hp / st.maxHp) * 100));
-        const fill = structFillRefs.current[st.id];
-        if (fill) {
-          fill.style.width = `${pct}%`;
-          fill.style.backgroundColor =
-            pct > 55 ? '#d4a44a' : pct > 25 ? '#e07b39' : '#d6453a';
+        if (!lc.vis) {
+          el.style.display = 'flex';
+          lc.vis = true;
         }
-        const pctEl = structPctRefs.current[st.id];
-        if (pctEl) pctEl.textContent = `${pct}%`;
+        if (Math.abs(sx - lc.x) > 0.35 || Math.abs(sy - lc.y) > 0.35) {
+          lc.x = sx;
+          lc.y = sy;
+          el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
+        }
+        const pct = Math.max(0, Math.round((st.hp / st.maxHp) * 100));
+        if (pct !== lc.pct) {
+          lc.pct = pct;
+          const fill = structFillRefs.current[st.id];
+          if (fill) {
+            fill.style.width = `${pct}%`;
+            fill.style.backgroundColor =
+              pct > 55 ? '#d4a44a' : pct > 25 ? '#e07b39' : '#d6453a';
+          }
+          const pctEl = structPctRefs.current[st.id];
+          if (pctEl) pctEl.textContent = `${pct}%`;
+        }
       }
 
       scheduleNextFrame(renderer, isSoftwareGl, tick, (id, t) => {
@@ -2231,12 +2735,17 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       arrowMat.dispose();
       boulderGeo.dispose();
       debrisGeo.dispose();
+      craterGeo.dispose();
+      craterMat.dispose();
       shockwaveGeo.dispose();
-      shockwaves.forEach((sw) => sw.mat.dispose());
+      shockwavePoolSlots.forEach((sw) => sw.mat.dispose());
+      smokePoolSlots.forEach((sp) => sp.mat.dispose());
       treeProto.trunkGeo.dispose();
       treeProto.foliageGeo.dispose();
       treeProto.trunkMat.dispose();
       treeProto.foliageMat.dispose();
+      rockProto.rockGeo.dispose();
+      rockProto.rockMat.dispose();
       selRingGeo.dispose();
       selRingMat.dispose();
       mats.dispose();

@@ -4,12 +4,24 @@ export interface ProceduralTextureSet {
   grass: THREE.CanvasTexture;
   stone: THREE.CanvasTexture;
   stoneNormal: THREE.CanvasTexture;
+  stoneRoughness: THREE.CanvasTexture;
   wood: THREE.CanvasTexture;
   woodNormal: THREE.CanvasTexture;
+  woodRoughness: THREE.CanvasTexture;
+  roofTile: THREE.CanvasTexture;
+  roofTileNormal: THREE.CanvasTexture;
+  turquoiseMosaic: THREE.CanvasTexture;
+  turquoiseNormal: THREE.CanvasTexture;
+  bark: THREE.CanvasTexture;
+  barkNormal: THREE.CanvasTexture;
   wheat: THREE.CanvasTexture;
   road: THREE.CanvasTexture;
+  roadNormal: THREE.CanvasTexture;
   water: THREE.CanvasTexture;
   waterNormal: THREE.CanvasTexture;
+  contactShadow: THREE.CanvasTexture;
+  softParticle: THREE.CanvasTexture;
+  skyClouds: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -27,11 +39,12 @@ function configureTex(
   repeatX = 1,
   repeatY = 1,
   isLinearData = false,
+  clamp = false,
 ): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = isLinearData ? THREE.NoColorSpace : THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
+  tex.wrapS = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+  tex.wrapT = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
   tex.anisotropy = anisotropy;
   tex.needsUpdate = true;
@@ -46,44 +59,46 @@ function heightCanvasToNormalCanvas(
   const h = sourceCanvas.height;
   const sCtx = sourceCanvas.getContext('2d')!;
   const srcData = sCtx.getImageData(0, 0, w, h).data;
+  const total = w * h;
+  const lum = new Float32Array(total);
+  for (let i = 0, p = 0; i < total; i++, p += 4) {
+    lum[i] = (srcData[p] * 0.299 + srcData[p + 1] * 0.587 + srcData[p + 2] * 0.114) / 255;
+  }
 
   const [outCanvas, outCtx] = makeCanvas(w);
   const outImg = outCtx.createImageData(w, h);
   const out = outImg.data;
-
-  const sampleH = (x: number, y: number): number => {
-    const wx = ((x % w) + w) % w;
-    const wy = ((y % h) + h) % h;
-    const i = (wy * w + wx) * 4;
-    return (srcData[i] * 0.299 + srcData[i + 1] * 0.587 + srcData[i + 2] * 0.114) / 255;
-  };
+  const maskX = (w & (w - 1)) === 0 ? w - 1 : -1;
+  const maskY = (h & (h - 1)) === 0 ? h - 1 : -1;
 
   for (let y = 0; y < h; y++) {
+    const ym1 = maskY >= 0 ? (y - 1) & maskY : (y - 1 + h) % h;
+    const yp1 = maskY >= 0 ? (y + 1) & maskY : (y + 1) % h;
+    const rowT = ym1 * w;
+    const rowM = y * w;
+    const rowB = yp1 * w;
+
     for (let x = 0; x < w; x++) {
-      const tl = sampleH(x - 1, y - 1);
-      const t = sampleH(x, y - 1);
-      const tr = sampleH(x + 1, y - 1);
-      const l = sampleH(x - 1, y);
-      const r = sampleH(x + 1, y);
-      const bl = sampleH(x - 1, y + 1);
-      const b = sampleH(x, y + 1);
-      const br = sampleH(x + 1, y + 1);
+      const xm1 = maskX >= 0 ? (x - 1) & maskX : (x - 1 + w) % w;
+      const xp1 = maskX >= 0 ? (x + 1) & maskX : (x + 1) % w;
+
+      const tl = lum[rowT + xm1];
+      const t = lum[rowT + x];
+      const tr = lum[rowT + xp1];
+      const l = lum[rowM + xm1];
+      const r = lum[rowM + xp1];
+      const bl = lum[rowB + xm1];
+      const b = lum[rowB + x];
+      const br = lum[rowB + xp1];
 
       const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
       const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
 
-      let nx = -dx;
-      let ny = -dy;
-      let nz = 1.0;
-      const len = Math.hypot(nx, ny, nz) || 1;
-      nx /= len;
-      ny /= len;
-      nz /= len;
-
-      const idx = (y * w + x) * 4;
-      out[idx] = Math.round((nx * 0.5 + 0.5) * 255);
-      out[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
-      out[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      const invLen = 1 / (Math.hypot(-dx, -dy, 1.0) || 1);
+      const idx = (rowM + x) * 4;
+      out[idx] = ((-dx * invLen) * 0.5 + 0.5) * 255 + 0.5 | 0;
+      out[idx + 1] = ((-dy * invLen) * 0.5 + 0.5) * 255 + 0.5 | 0;
+      out[idx + 2] = ((invLen) * 0.5 + 0.5) * 255 + 0.5 | 0;
       out[idx + 3] = 255;
     }
   }
@@ -94,174 +109,362 @@ function heightCanvasToNormalCanvas(
 export function createProceduralTextures(
   renderer: THREE.WebGLRenderer,
 ): ProceduralTextureSet {
-  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const isCoarsePointer =
+    typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches;
+  const maxAniso = Math.min(isCoarsePointer ? 4 : 8, renderer.capabilities.getMaxAnisotropy());
 
-  // 1. Lush Steppe / Meadow Grass Texture (smooth natural color variation, zero harsh noise)
+  // 1. Rich Multi-Tone Steppe Meadow Grass Texture
   const [gc, gctx] = makeCanvas(512);
-  gctx.fillStyle = '#4f6835';
+  gctx.fillStyle = '#536c37';
   gctx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 6000; i++) {
+  // Soft organic soil & moss patches
+  for (let i = 0; i < 90; i++) {
+    const px = Math.random() * 512;
+    const py = Math.random() * 512;
+    const rad = 18 + Math.random() * 38;
+    const grad = gctx.createRadialGradient(px, py, 2, px, py, rad);
+    grad.addColorStop(
+      0,
+      i % 3 === 0 ? 'rgba(66, 92, 42, 0.22)' : i % 3 === 1 ? 'rgba(116, 114, 62, 0.16)' : 'rgba(90, 122, 54, 0.2)',
+    );
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    gctx.fillStyle = grad;
+    gctx.beginPath();
+    gctx.arc(px, py, rad, 0, Math.PI * 2);
+    gctx.fill();
+  }
+  // Fine grass blades & dry steppe flecks
+  for (let i = 0; i < 7500; i++) {
     const x = Math.random() * 512;
     const y = Math.random() * 512;
-    const w = 1.2 + Math.random() * 3.0;
-    const h = 2.0 + Math.random() * 7.0;
+    const w = 1.0 + Math.random() * 2.2;
+    const h = 2.5 + Math.random() * 6.5;
     const shade = Math.random();
-    if (shade < 0.35) gctx.fillStyle = 'rgba(58, 82, 36, 0.42)';
-    else if (shade < 0.72) gctx.fillStyle = 'rgba(100, 125, 60, 0.38)';
-    else if (shade < 0.92) gctx.fillStyle = 'rgba(128, 118, 70, 0.22)';
-    else gctx.fillStyle = 'rgba(198, 180, 102, 0.24)';
+    if (shade < 0.34) gctx.fillStyle = 'rgba(52, 76, 32, 0.44)';
+    else if (shade < 0.72) gctx.fillStyle = 'rgba(108, 134, 64, 0.4)';
+    else if (shade < 0.92) gctx.fillStyle = 'rgba(142, 126, 74, 0.26)';
+    else gctx.fillStyle = 'rgba(210, 192, 112, 0.22)';
     gctx.fillRect(x, y, w, h);
   }
-  const grass = configureTex(gc, maxAniso, 18, 18);
+  const grass = configureTex(gc, maxAniso, 20, 20);
 
-  // 2. Ashlar Castle Stone Masonry + Clean Bevel Normal Map
+  // 2. Ashlar Castle Stone Masonry + Normal + Roughness
   const [sc, sctx] = makeCanvas(512);
-  sctx.fillStyle = '#47423a';
+  sctx.fillStyle = '#403b34';
   sctx.fillRect(0, 0, 512, 512);
-  const [shc, shctx] = makeCanvas(512);
-  shctx.fillStyle = '#303030';
-  shctx.fillRect(0, 0, 512, 512);
+  const [shc, shctx] = makeCanvas(256);
+  shctx.fillStyle = '#282828';
+  shctx.fillRect(0, 0, 256, 256);
+  const [src, srctx] = makeCanvas(256);
+  srctx.fillStyle = '#f2f2f2'; // rough mortar
+  srctx.fillRect(0, 0, 256, 256);
 
   const rows = 8;
   const rowH = 512 / rows;
+  const rowH256 = 256 / rows;
   for (let r = 0; r < rows; r++) {
     const offset = (r % 2) * 32;
+    const offset256 = (r % 2) * 16;
     for (let c = -1; c < 8; c++) {
       const bx = c * 64 + offset;
       const by = r * rowH;
-      const v = 114 + Math.floor(Math.random() * 32);
-      sctx.fillStyle = `rgb(${v + 8}, ${v + 2}, ${v - 8})`;
+      const v = 116 + Math.floor(Math.random() * 34);
+      const warm = Math.floor(Math.random() * 10);
+      sctx.fillStyle = `rgb(${v + 10 + warm}, ${v + 4 + warm * 0.5}, ${v - 7})`;
       sctx.fillRect(bx + 2, by + 2, 60, rowH - 4);
-      sctx.fillStyle = 'rgba(255,248,232,0.16)';
+      // Top bevel highlight & bottom shadow
+      sctx.fillStyle = 'rgba(255,248,232,0.18)';
       sctx.fillRect(bx + 2, by + 2, 60, 4);
-      sctx.fillStyle = 'rgba(18,16,12,0.28)';
+      sctx.fillStyle = 'rgba(16,14,10,0.3)';
       sctx.fillRect(bx + 2, by + rowH - 6, 60, 4);
 
-      // Clean smooth height block for mortar normal map
-      shctx.fillStyle = '#c8c8c8';
-      shctx.fillRect(bx + 3, by + 3, 58, rowH - 6);
+      const bx256 = c * 32 + offset256;
+      const by256 = r * rowH256;
+      shctx.fillStyle = '#cecece';
+      shctx.fillRect(bx256 + 1.5, by256 + 1.5, 29, rowH256 - 3);
+
+      const rVal = 175 + Math.floor(Math.random() * 45);
+      srctx.fillStyle = `rgb(${rVal},${rVal},${rVal})`;
+      srctx.fillRect(bx256 + 1, by256 + 1, 30, rowH256 - 2);
     }
   }
-  for (let i = 0; i < 1800; i++) {
+  for (let i = 0; i < 2000; i++) {
+    const px = Math.random() * 512;
+    const py = Math.random() * 512;
     sctx.fillStyle =
-      Math.random() > 0.5 ? 'rgba(22,20,16,0.12)' : 'rgba(232,222,204,0.1)';
-    sctx.fillRect(Math.random() * 512, Math.random() * 512, 3, 3);
+      Math.random() > 0.45 ? 'rgba(22,20,16,0.12)' : 'rgba(232,222,204,0.1)';
+    sctx.fillRect(px, py, 2.5, 2.5);
   }
   const stone = configureTex(sc, maxAniso, 2, 2);
-  const stoneNormal = configureTex(
-    heightCanvasToNormalCanvas(shc, 1.35),
-    maxAniso,
-    2,
-    2,
-    true,
-  );
+  const stoneNormal = configureTex(heightCanvasToNormalCanvas(shc, 1.45), maxAniso, 2, 2, true);
+  const stoneRoughness = configureTex(src, maxAniso, 2, 2, true);
 
-  // 3. Weathered Timber Planks + Clean Seam Normal Map
+  // 3. Weathered Timber Planks + Seam Normal + Roughness
   const [wc, wctx] = makeCanvas(256);
-  wctx.fillStyle = '#5a3e25';
+  wctx.fillStyle = '#533821';
   wctx.fillRect(0, 0, 256, 256);
   const [whc, whctx] = makeCanvas(256);
-  whctx.fillStyle = '#282828';
+  whctx.fillStyle = '#222222';
   whctx.fillRect(0, 0, 256, 256);
+  const [wrc, wrctx] = makeCanvas(256);
+  wrctx.fillStyle = '#e8e8e8';
+  wrctx.fillRect(0, 0, 256, 256);
+
   for (let p = 0; p < 8; p++) {
     const py = p * 32;
-    const tone = 78 + Math.floor(Math.random() * 24);
-    wctx.fillStyle = `rgb(${tone + 22}, ${tone - 2}, ${tone - 26})`;
+    const tone = 76 + Math.floor(Math.random() * 24);
+    wctx.fillStyle = `rgb(${tone + 24}, ${tone}, ${tone - 24})`;
     wctx.fillRect(0, py + 1, 256, 30);
-    wctx.fillStyle = 'rgba(18, 10, 4, 0.48)';
+    wctx.fillStyle = 'rgba(16, 9, 3, 0.5)';
     wctx.fillRect(0, py, 256, 2);
-    for (let g = 0; g < 18; g++) {
-      wctx.fillStyle = 'rgba(38, 24, 12, 0.2)';
-      wctx.fillRect(0, py + Math.random() * 28, 256, 1.3);
+    for (let g = 0; g < 22; g++) {
+      wctx.fillStyle = 'rgba(34, 20, 8, 0.22)';
+      wctx.fillRect(0, py + Math.random() * 28, 256, 1.2);
     }
-    whctx.fillStyle = '#bdbdbd';
+    whctx.fillStyle = '#c4c4c4';
     whctx.fillRect(0, py + 2, 256, 28);
+    const wr = 185 + Math.floor(Math.random() * 35);
+    wrctx.fillStyle = `rgb(${wr},${wr},${wr})`;
+    wrctx.fillRect(0, py + 2, 256, 28);
   }
   const wood = configureTex(wc, maxAniso, 1, 1);
-  const woodNormal = configureTex(
-    heightCanvasToNormalCanvas(whc, 1.15),
-    maxAniso,
-    1,
-    1,
-    true,
-  );
+  const woodNormal = configureTex(heightCanvasToNormalCanvas(whc, 1.2), maxAniso, 1, 1, true);
+  const woodRoughness = configureTex(wrc, maxAniso, 1, 1, true);
 
-  // 4. Irrigated Wheat Crop Rows
+  // 4. Overlapping Roof Shingle / Terracotta Tiles + Normal
+  const [rtc, rtctx] = makeCanvas(256);
+  rtctx.fillStyle = '#5a3228';
+  rtctx.fillRect(0, 0, 256, 256);
+  const [rthc, rthctx] = makeCanvas(256);
+  rthctx.fillStyle = '#383838';
+  rthctx.fillRect(0, 0, 256, 256);
+  const tRows = 8;
+  const tRowH = 256 / tRows;
+  for (let r = 0; r < tRows; r++) {
+    const off = (r % 2) * 16;
+    for (let c = -1; c < 9; c++) {
+      const tx = c * 32 + off;
+      const ty = r * tRowH;
+      const v = 110 + Math.floor(Math.random() * 35);
+      rtctx.fillStyle = `rgb(${v + 28}, ${v - 18}, ${v - 32})`;
+      rtctx.fillRect(tx + 1, ty + 1, 30, tRowH - 2);
+      rtctx.fillStyle = 'rgba(255, 220, 190, 0.14)';
+      rtctx.fillRect(tx + 1, ty + 1, 30, 3);
+      rtctx.fillStyle = 'rgba(12, 6, 4, 0.35)';
+      rtctx.fillRect(tx + 1, ty + tRowH - 4, 30, 3);
+
+      rthctx.fillStyle = '#c0c0c0';
+      rthctx.fillRect(tx + 2, ty + 2, 28, tRowH - 4);
+    }
+  }
+  const roofTile = configureTex(rtc, maxAniso, 2, 2);
+  const roofTileNormal = configureTex(heightCanvasToNormalCanvas(rthc, 1.3), maxAniso, 2, 2, true);
+
+  // 5. Timurid Samarkand Turquoise & Gold Geometric Glazed Tile Mosaic + Normal
+  const [tmc, tmctx] = makeCanvas(256);
+  tmctx.fillStyle = '#146f7d';
+  tmctx.fillRect(0, 0, 256, 256);
+  const [tmhc, tmhctx] = makeCanvas(256);
+  tmhctx.fillStyle = '#555555';
+  tmhctx.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 8; y++) {
+    for (let x = 0; x < 8; x++) {
+      const px = x * 32;
+      const py = y * 32;
+      const isAlt = (x + y) % 2 === 0;
+      tmctx.fillStyle = isAlt ? '#1b8999' : '#135c73';
+      tmctx.fillRect(px + 2, py + 2, 28, 28);
+      // Diamond gold/cobalt inlay
+      tmctx.fillStyle = (x + y) % 4 === 0 ? '#d8a642' : '#25a7b8';
+      tmctx.beginPath();
+      tmctx.moveTo(px + 16, py + 5);
+      tmctx.lineTo(px + 27, py + 16);
+      tmctx.lineTo(px + 16, py + 27);
+      tmctx.lineTo(px + 5, py + 16);
+      tmctx.closePath();
+      tmctx.fill();
+
+      tmhctx.fillStyle = '#d4d4d4';
+      tmhctx.fillRect(px + 2, py + 2, 28, 28);
+    }
+  }
+  const turquoiseMosaic = configureTex(tmc, maxAniso, 2, 2);
+  const turquoiseNormal = configureTex(heightCanvasToNormalCanvas(tmhc, 0.9), maxAniso, 2, 2, true);
+
+  // 6. Tree Bark + Normal
+  const [bc, bctx] = makeCanvas(128);
+  bctx.fillStyle = '#473321';
+  bctx.fillRect(0, 0, 128, 128);
+  const [bhc, bhctx] = makeCanvas(128);
+  bhctx.fillStyle = '#505050';
+  bhctx.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 48; i++) {
+    const x = Math.random() * 128;
+    const y = Math.random() * 128;
+    const h = 18 + Math.random() * 44;
+    const w = 2 + Math.random() * 4;
+    bctx.fillStyle = i % 2 === 0 ? 'rgba(26, 16, 10, 0.45)' : 'rgba(96, 72, 48, 0.35)';
+    bctx.fillRect(x, y, w, h);
+    bhctx.fillStyle = i % 2 === 0 ? '#2a2a2a' : '#b8b8b8';
+    bhctx.fillRect(x, y, w, h);
+  }
+  const bark = configureTex(bc, maxAniso, 1, 2);
+  const barkNormal = configureTex(heightCanvasToNormalCanvas(bhc, 1.3), maxAniso, 1, 2, true);
+
+  // 7. Irrigated Wheat Crop Rows
   const [fc, fctx] = makeCanvas(256);
-  fctx.fillStyle = '#513c24';
+  fctx.fillStyle = '#4c3821';
   fctx.fillRect(0, 0, 256, 256);
   for (let r = 0; r < 16; r++) {
     const ry = r * 16;
-    fctx.fillStyle = '#a48b39';
+    fctx.fillStyle = '#9f8737';
     fctx.fillRect(0, ry + 3, 256, 10);
-    fctx.fillStyle = '#d1b552';
-    for (let x = 0; x < 256; x += 5) {
-      fctx.fillRect(x, ry + 4, 3, 8);
+    for (let x = 0; x < 256; x += 4) {
+      fctx.fillStyle = x % 8 === 0 ? '#d8bc58' : '#b99c42';
+      fctx.fillRect(x, ry + 3 + (x % 3), 2.5, 9);
     }
   }
   const wheat = configureTex(fc, maxAniso, 2, 2);
 
-  // 5. Cobblestone / Packed Trade Road
+  // 8. Cobblestone / Packed Trade Road + Normal
   const [rc, rctx] = makeCanvas(256);
-  rctx.fillStyle = '#685942';
+  rctx.fillStyle = '#655640';
   rctx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 800; i++) {
+  const [rhc, rhctx] = makeCanvas(256);
+  rhctx.fillStyle = '#404040';
+  rhctx.fillRect(0, 0, 256, 256);
+  // Subtle wheel ruts
+  rctx.fillStyle = 'rgba(54, 42, 28, 0.32)';
+  rctx.fillRect(58, 0, 24, 256);
+  rctx.fillRect(174, 0, 24, 256);
+  for (let i = 0; i < 950; i++) {
     const rx = Math.random() * 256;
     const ry = Math.random() * 256;
-    const v = 94 + Math.floor(Math.random() * 36);
-    rctx.fillStyle = `rgb(${v + 14}, ${v + 5}, ${v - 10})`;
+    const rad = 2 + Math.random() * 3.8;
+    const v = 92 + Math.floor(Math.random() * 38);
+    rctx.fillStyle = `rgb(${v + 15}, ${v + 5}, ${v - 10})`;
     rctx.beginPath();
-    rctx.arc(rx, ry, 2 + Math.random() * 4, 0, Math.PI * 2);
+    rctx.arc(rx, ry, rad, 0, Math.PI * 2);
     rctx.fill();
+    rhctx.fillStyle = '#a8a8a8';
+    rhctx.beginPath();
+    rhctx.arc(rx, ry, rad * 0.85, 0, Math.PI * 2);
+    rhctx.fill();
   }
   const road = configureTex(rc, maxAniso, 1, 12);
+  const roadNormal = configureTex(heightCanvasToNormalCanvas(rhc, 0.9), maxAniso, 1, 12, true);
 
-  // 6. Sunlit River Water Surface + Smooth Wave Normal Map
+  // 9. Sunlit River Water Surface + Smooth Wave Normal Map
   const [vc, vctx] = makeCanvas(256);
-  vctx.fillStyle = '#24526a';
+  vctx.fillStyle = '#20516a';
   vctx.fillRect(0, 0, 256, 256);
   const [vhc, vhctx] = makeCanvas(256);
-  vhctx.fillStyle = '#707070';
+  vhctx.fillStyle = '#757575';
   vhctx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 550; i++) {
+  for (let i = 0; i < 650; i++) {
     const rx = Math.random() * 256;
     const ry = Math.random() * 256;
-    const rw = 16 + Math.random() * 32;
+    const rw = 14 + Math.random() * 34;
     const bright = Math.random() > 0.45;
-    vctx.fillStyle = bright ? 'rgba(136, 198, 224, 0.28)' : 'rgba(16, 40, 56, 0.3)';
+    vctx.fillStyle = bright ? 'rgba(142, 206, 232, 0.28)' : 'rgba(14, 38, 54, 0.32)';
     vctx.fillRect(rx, ry, rw, 2.2);
-    vhctx.fillStyle = bright ? 'rgba(210,210,210,0.4)' : 'rgba(50,50,50,0.4)';
+    vhctx.fillStyle = bright ? 'rgba(215,215,215,0.42)' : 'rgba(46,46,46,0.42)';
     vhctx.fillRect(rx, ry, rw, 2.4);
   }
   const water = configureTex(vc, maxAniso, 2, 20);
-  const waterNormal = configureTex(
-    heightCanvasToNormalCanvas(vhc, 1.2),
-    maxAniso,
-    2,
-    20,
-    true,
-  );
+  const waterNormal = configureTex(heightCanvasToNormalCanvas(vhc, 1.35), maxAniso, 2, 20, true);
+
+  // 10. Soft Radial Contact Shadow Blob (grounding characters/structures)
+  const [csc, csctx] = makeCanvas(128);
+  const csGrad = csctx.createRadialGradient(64, 64, 6, 64, 64, 62);
+  csGrad.addColorStop(0, 'rgba(8, 10, 12, 0.62)');
+  csGrad.addColorStop(0.55, 'rgba(8, 10, 12, 0.28)');
+  csGrad.addColorStop(1, 'rgba(8, 10, 12, 0)');
+  csctx.fillStyle = csGrad;
+  csctx.fillRect(0, 0, 128, 128);
+  const contactShadow = configureTex(csc, 1, 1, 1, false, true);
+
+  // 11. Soft Particle Puff (smoke, dust plumes, warm fire halo)
+  const [pc, pctx] = makeCanvas(128);
+  const pGrad = pctx.createRadialGradient(64, 64, 4, 64, 64, 60);
+  pGrad.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
+  pGrad.addColorStop(0.42, 'rgba(245, 240, 232, 0.52)');
+  pGrad.addColorStop(1, 'rgba(240, 235, 225, 0)');
+  pctx.fillStyle = pGrad;
+  pctx.fillRect(0, 0, 128, 128);
+  const softParticle = configureTex(pc, 1, 1, 1, false, true);
+
+  // 12. Soft Stratified Cirrus / Cumulus Sky Clouds
+  const [clc, clctx] = makeCanvas(512);
+  clctx.clearRect(0, 0, 512, 512);
+  for (let i = 0; i < 65; i++) {
+    const cx = Math.random() * 512;
+    const cy = 60 + Math.random() * 340;
+    const rx = 28 + Math.random() * 68;
+    const ry = 12 + Math.random() * 26;
+    const g = clctx.createRadialGradient(cx, cy, 4, cx, cy, rx);
+    g.addColorStop(0, 'rgba(255, 250, 242, 0.26)');
+    g.addColorStop(0.6, 'rgba(246, 242, 236, 0.11)');
+    g.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    clctx.save();
+    clctx.translate(cx, cy);
+    clctx.scale(1, ry / rx);
+    clctx.fillStyle = g;
+    clctx.beginPath();
+    clctx.arc(0, 0, rx, 0, Math.PI * 2);
+    clctx.fill();
+    clctx.restore();
+  }
+  const skyClouds = configureTex(clc, maxAniso, 2, 1);
+
+  const all = [
+    grass,
+    stone,
+    stoneNormal,
+    stoneRoughness,
+    wood,
+    woodNormal,
+    woodRoughness,
+    roofTile,
+    roofTileNormal,
+    turquoiseMosaic,
+    turquoiseNormal,
+    bark,
+    barkNormal,
+    wheat,
+    road,
+    roadNormal,
+    water,
+    waterNormal,
+    contactShadow,
+    softParticle,
+    skyClouds,
+  ];
 
   return {
     grass,
     stone,
     stoneNormal,
+    stoneRoughness,
     wood,
     woodNormal,
+    woodRoughness,
+    roofTile,
+    roofTileNormal,
+    turquoiseMosaic,
+    turquoiseNormal,
+    bark,
+    barkNormal,
     wheat,
     road,
+    roadNormal,
     water,
     waterNormal,
+    contactShadow,
+    softParticle,
+    skyClouds,
     dispose: () => {
-      grass.dispose();
-      stone.dispose();
-      stoneNormal.dispose();
-      wood.dispose();
-      woodNormal.dispose();
-      wheat.dispose();
-      road.dispose();
-      water.dispose();
-      waterNormal.dispose();
+      all.forEach((t) => t.dispose());
     },
   };
 }
