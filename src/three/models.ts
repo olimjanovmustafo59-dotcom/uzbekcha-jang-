@@ -25,6 +25,12 @@ export interface MaterialBank {
   goldTrim: THREE.MeshStandardMaterial;
   contactShadow: THREE.MeshBasicMaterial;
   clothDark: THREE.MeshStandardMaterial;
+  snowCap: THREE.MeshStandardMaterial;
+  winterFur: THREE.MeshStandardMaterial;
+  festiveRed: THREE.MeshStandardMaterial;
+  festiveGold: THREE.MeshStandardMaterial;
+  festiveCyan: THREE.MeshStandardMaterial;
+  festiveGreen: THREE.MeshStandardMaterial;
   getBannerMat: (hex: string) => THREE.MeshStandardMaterial;
   dispose: () => void;
 }
@@ -104,9 +110,9 @@ export function createMaterialBank(tex: ProceduralTextureSet): MaterialBank {
     metalness: 0.86,
   });
   const steel = new THREE.MeshStandardMaterial({
-    color: 0xc2cad6,
-    roughness: 0.24,
-    metalness: 0.92,
+    color: 0xc8d0dc,
+    roughness: 0.22,
+    metalness: 0.93,
   });
   const bronze = new THREE.MeshStandardMaterial({
     color: 0xc29246,
@@ -145,9 +151,9 @@ export function createMaterialBank(tex: ProceduralTextureSet): MaterialBank {
     metalness: 0.04,
   });
   const forgeGlow = new THREE.MeshStandardMaterial({
-    color: 0xff8024,
-    emissive: 0xff5100,
-    emissiveIntensity: 2.1,
+    color: 0xff8c2e,
+    emissive: 0xff5a0a,
+    emissiveIntensity: 2.15,
     roughness: 0.35,
   });
   const turquoiseDome = new THREE.MeshStandardMaterial({
@@ -160,8 +166,44 @@ export function createMaterialBank(tex: ProceduralTextureSet): MaterialBank {
   });
   const goldTrim = new THREE.MeshStandardMaterial({
     color: 0xe3b145,
-    roughness: 0.25,
+    roughness: 0.24,
     metalness: 0.9,
+  });
+  const snowCap = new THREE.MeshStandardMaterial({
+    color: 0xf1f7fe,
+    roughness: 0.76,
+    metalness: 0.02,
+  });
+  const winterFur = new THREE.MeshStandardMaterial({
+    color: 0xd8d3c9,
+    roughness: 0.95,
+    metalness: 0.0,
+  });
+  const festiveRed = new THREE.MeshStandardMaterial({
+    color: 0xdf2c3b,
+    emissive: 0xa81020,
+    emissiveIntensity: 0.95,
+    roughness: 0.28,
+    metalness: 0.45,
+  });
+  const festiveGold = new THREE.MeshStandardMaterial({
+    color: 0xffd24c,
+    emissive: 0xffa414,
+    emissiveIntensity: 1.45,
+    roughness: 0.2,
+    metalness: 0.6,
+  });
+  const festiveCyan = new THREE.MeshStandardMaterial({
+    color: 0x4ae0ff,
+    emissive: 0x1aa4e6,
+    emissiveIntensity: 1.1,
+    roughness: 0.25,
+    metalness: 0.4,
+  });
+  const festiveGreen = new THREE.MeshStandardMaterial({
+    color: 0x1b4e2e,
+    roughness: 0.86,
+    metalness: 0.02,
   });
   const contactShadow = new THREE.MeshBasicMaterial({
     map: tex.contactShadow,
@@ -194,6 +236,12 @@ export function createMaterialBank(tex: ProceduralTextureSet): MaterialBank {
     forgeGlow,
     turquoiseDome,
     goldTrim,
+    snowCap,
+    winterFur,
+    festiveRed,
+    festiveGold,
+    festiveCyan,
+    festiveGreen,
     contactShadow,
   ];
 
@@ -218,14 +266,20 @@ export function createMaterialBank(tex: ProceduralTextureSet): MaterialBank {
     forgeGlow,
     turquoiseDome,
     goldTrim,
+    snowCap,
+    winterFur,
+    festiveRed,
+    festiveGold,
+    festiveCyan,
+    festiveGreen,
     contactShadow,
     getBannerMat: (hex: string) => {
       let mat = bannerCache.get(hex);
       if (!mat) {
         mat = new THREE.MeshStandardMaterial({
           color: new THREE.Color(hex),
-          roughness: 0.78,
-          metalness: 0.05,
+          roughness: 0.76,
+          metalness: 0.06,
           side: THREE.DoubleSide,
         });
         bannerCache.set(hex, mat);
@@ -263,7 +317,6 @@ function addContactShadow(
   parent.add(shadow);
 }
 
-// Helper to enable shadows on every solid child mesh (skipping contact shadow quads)
 export function enableShadows(obj: THREE.Object3D, cast = true, receive = true) {
   obj.traverse((child) => {
     const m = child as THREE.Mesh;
@@ -326,6 +379,7 @@ interface CachedSoldierTemplate {
 interface ModelCacheEntry {
   structures: Map<string, CachedStructureTemplate>;
   soldiers: Map<string, CachedSoldierTemplate>;
+  props: Map<string, BatchedPartSpec[]>;
   disposables: THREE.BufferGeometry[];
 }
 
@@ -337,6 +391,7 @@ function getModelCache(mats: MaterialBank): ModelCacheEntry {
     entry = {
       structures: new Map(),
       soldiers: new Map(),
+      props: new Map(),
       disposables: [],
     };
     modelCacheMap.set(mats, entry);
@@ -353,6 +408,7 @@ function disposeModelCache(mats: MaterialBank) {
   entry.disposables.length = 0;
   entry.structures.clear();
   entry.soldiers.clear();
+  entry.props.clear();
   modelCacheMap.delete(mats);
 }
 
@@ -446,6 +502,155 @@ function mergeGroupMeshes(
   return parts;
 }
 
+function instantiateParts(
+  parts: BatchedPartSpec[],
+  factionMat: THREE.Material,
+  horseMat?: THREE.Material,
+  cast = true,
+  receive = false,
+): THREE.Mesh[] {
+  const created: THREE.Mesh[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    const mat =
+      p.mat === 'faction'
+        ? factionMat
+        : p.mat === 'horse' && horseMat
+          ? horseMat
+          : (p.mat as THREE.Material);
+    const m = new THREE.Mesh(p.geo, mat);
+    m.castShadow = cast;
+    m.receiveShadow = receive;
+    m.matrixAutoUpdate = false;
+    m.updateMatrix();
+    created.push(m);
+  }
+  return created;
+}
+
+// =========================================================
+// FESTIVE NEW YEAR ARCHA TREE & WARM STREET LANTERN PROPS
+// =========================================================
+export function buildFestiveNewYearTree(
+  mats: MaterialBank,
+  scale = 1.0,
+): THREE.Group {
+  const cache = getModelCache(mats);
+  const key = 'newyear_archa';
+  let parts = cache.props.get(key);
+
+  if (!parts) {
+    const raw = new THREE.Group();
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.38, 1.3, 7), mats.darkWood);
+    trunk.position.y = 0.65;
+    raw.add(trunk);
+
+    const tiers = [
+      { r: 1.75, h: 1.85, y: 1.75 },
+      { r: 1.4, h: 1.65, y: 2.8 },
+      { r: 1.02, h: 1.45, y: 3.72 },
+      { r: 0.64, h: 1.15, y: 4.52 },
+    ];
+    const ornamentMats = [mats.festiveRed, mats.festiveGold, mats.festiveCyan];
+    let orbIdx = 0;
+    for (let t = 0; t < tiers.length; t++) {
+      const tr = tiers[t];
+      const bough = new THREE.Mesh(new THREE.ConeGeometry(tr.r, tr.h, 9), mats.festiveGreen);
+      bough.position.y = tr.y;
+      raw.add(bough);
+
+      const snowBrim = new THREE.Mesh(
+        new THREE.ConeGeometry(tr.r * 0.78, tr.h * 0.42, 9),
+        mats.snowCap,
+      );
+      snowBrim.position.y = tr.y + tr.h * 0.32;
+      raw.add(snowBrim);
+
+      const count = 6 - t;
+      for (let i = 0; i < count; i++) {
+        const ang = (i / count) * Math.PI * 2 + t * 0.55;
+        const orb = new THREE.Mesh(
+          new THREE.SphereGeometry(0.11, 6, 5),
+          ornamentMats[orbIdx % ornamentMats.length],
+        );
+        orb.position.set(
+          Math.cos(ang) * (tr.r * 0.78),
+          tr.y - tr.h * 0.24,
+          Math.sin(ang) * (tr.r * 0.78),
+        );
+        raw.add(orb);
+        orbIdx++;
+      }
+    }
+
+    // Glowing Golden Star Topper (2 crossed diamonds)
+    const starA = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), mats.festiveGold);
+    starA.scale.set(1.0, 1.35, 0.4);
+    starA.position.y = 5.38;
+    const starB = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), mats.festiveGold);
+    starB.rotation.z = Math.PI / 4;
+    starB.scale.set(1.0, 1.0, 0.4);
+    starB.position.y = 5.38;
+    raw.add(starA, starB);
+
+    // Wrapped festive gift boxes at base
+    const giftSpecs: Array<[number, number, number, THREE.Material]> = [
+      [-0.75, 0.25, 0.75, mats.festiveRed],
+      [0.82, 0.22, 0.58, mats.festiveCyan],
+      [0.12, 0.24, 0.96, mats.festiveGold],
+    ];
+    for (const [gx, gh, gz, gm] of giftSpecs) {
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.48, gh * 2, 0.48), gm);
+      box.position.set(gx, gh, gz);
+      box.rotation.y = gx;
+      const ribbon = new THREE.Mesh(new THREE.BoxGeometry(0.51, gh * 2 + 0.03, 0.1), mats.goldTrim);
+      ribbon.position.set(gx, gh, gz);
+      ribbon.rotation.y = gx;
+      raw.add(box, ribbon);
+    }
+
+    parts = mergeGroupMeshes(raw, { cache });
+    cache.props.set(key, parts);
+  }
+
+  const out = new THREE.Group();
+  addContactShadow(out, mats, 4.2, 4.2);
+  out.add(...instantiateParts(parts, mats.goldTrim, undefined, true, true));
+  out.scale.setScalar(scale);
+  return out;
+}
+
+export function buildStreetLantern(mats: MaterialBank): THREE.Group {
+  const cache = getModelCache(mats);
+  const key = 'street_lantern';
+  let parts = cache.props.get(key);
+
+  if (!parts) {
+    const raw = new THREE.Group();
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.26, 0.35, 6), mats.darkStone);
+    base.position.y = 0.175;
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 2.55, 6), mats.iron);
+    post.position.y = 1.45;
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.07, 0.07), mats.iron);
+    arm.position.set(0.22, 2.65, 0);
+    const glassCore = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.32, 0.24), mats.festiveGold);
+    glassCore.position.set(0.42, 2.42, 0);
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.22, 4), mats.iron);
+    cap.position.set(0.42, 2.66, 0);
+    cap.rotation.y = Math.PI / 4;
+    const snowRoof = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.14, 4), mats.snowCap);
+    snowRoof.position.set(0.42, 2.74, 0);
+    snowRoof.rotation.y = Math.PI / 4;
+    raw.add(base, post, arm, glassCore, cap, snowRoof);
+    parts = mergeGroupMeshes(raw, { cache });
+    cache.props.set(key, parts);
+  }
+
+  const out = new THREE.Group();
+  out.add(...instantiateParts(parts, mats.goldTrim, undefined, true, false));
+  return out;
+}
+
 // =========================================================
 // COMPOSITE 3D BUILDING MODELS (bottom-center pivot y = 0)
 // =========================================================
@@ -454,11 +659,11 @@ export function buildStructureMesh(
   level: number,
   bannerColor: string,
   mats: MaterialBank,
-  options: { damaged?: boolean; destroyed?: boolean; gateOpen?: boolean } = {},
+  options: { damaged?: boolean; destroyed?: boolean; gateOpen?: boolean; winterSnow?: boolean } = {},
 ): THREE.Group {
   const bannerMat = mats.getBannerMat(bannerColor);
   const cache = getModelCache(mats);
-  const key = `${type}|${level}|${options.damaged ? 1 : 0}|${options.destroyed ? 1 : 0}|${options.gateOpen ? 1 : 0}`;
+  const key = `${type}|${level}|${options.damaged ? 1 : 0}|${options.destroyed ? 1 : 0}|${options.gateOpen ? 1 : 0}|${options.winterSnow ? 1 : 0}`;
 
   let tpl = cache.structures.get(key);
   if (!tpl) {
@@ -584,11 +789,12 @@ function buildRawStructureMesh(
   level: number,
   bannerColor: string,
   mats: MaterialBank,
-  options: { damaged?: boolean; destroyed?: boolean; gateOpen?: boolean } = {},
+  options: { damaged?: boolean; destroyed?: boolean; gateOpen?: boolean; winterSnow?: boolean } = {},
 ): THREE.Group {
   const g = new THREE.Group();
   const stoneMat = options.damaged || options.destroyed ? mats.damagedStone : mats.stone;
   const bannerMat = mats.getBannerMat(bannerColor);
+  const snow = Boolean(options.winterSnow);
 
   if (options.destroyed) {
     addContactShadow(g, mats, 5.4, 5.4);
@@ -629,6 +835,11 @@ function buildRawStructureMesh(
       const plinth = new THREE.Mesh(new THREE.BoxGeometry(7.6, 1.05, 7.6), mats.darkStone);
       plinth.position.y = 0.525;
       g.add(plinth);
+      if (snow) {
+        const plinthSnow = new THREE.Mesh(new THREE.BoxGeometry(7.5, 0.16, 7.5), mats.snowCap);
+        plinthSnow.position.y = 1.08;
+        g.add(plinthSnow);
+      }
 
       // Sloped stone buttresses on plinth corners
       for (const [bx, bz] of [
@@ -645,6 +856,15 @@ function buildRawStructureMesh(
       const body = new THREE.Mesh(new THREE.BoxGeometry(5.8, h, 5.8), stoneMat);
       body.position.y = 1.0 + h * 0.5;
       g.add(body);
+
+      // Recessed Arrow Slit Windows & Decorative Stone Stringcourses
+      for (const sx of [-1.6, 1.6]) {
+        const slitF = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.05, 0.12), mats.clothDark);
+        slitF.position.set(sx, 1.0 + h * 0.58, 2.92);
+        const slitB = slitF.clone();
+        slitB.position.z = -2.92;
+        g.add(slitF, slitB);
+      }
 
       // Timurid turquoise mosaic frieze band under parapet
       if (level >= 2) {
@@ -686,6 +906,15 @@ function buildRawStructureMesh(
         cap.position.set(cx, 1.0 + h + 2.2, cz);
         g.add(cap);
 
+        if (snow) {
+          const snowCone = new THREE.Mesh(
+            new THREE.ConeGeometry(0.88, 1.08, 10),
+            mats.snowCap,
+          );
+          snowCone.position.set(cx, 1.0 + h + 2.52, cz);
+          g.add(snowCone);
+        }
+
         if (level >= 2) {
           const finial = new THREE.Mesh(new THREE.SphereGeometry(0.18, 6, 4), mats.goldTrim);
           finial.position.set(cx, 1.0 + h + 3.05, cz);
@@ -709,8 +938,16 @@ function buildRawStructureMesh(
       );
       dome.position.y = 1.0 + h + 1.8;
       g.add(dome);
+      if (snow) {
+        const domeSnow = new THREE.Mesh(
+          new THREE.SphereGeometry(1.89, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.36),
+          mats.snowCap,
+        );
+        domeSnow.position.y = 1.0 + h + 1.82;
+        g.add(domeSnow);
+      }
 
-      // Arched Iwan Portal & Flaming Braziers
+      // Arched Iwan Portal & Flaming Braziers + Festive Garland in Winter
       const portalFrame = new THREE.Mesh(new THREE.BoxGeometry(2.55, 3.25, 0.55), mats.darkStone);
       portalFrame.position.set(0, 2.3, 2.98);
       g.add(portalFrame);
@@ -721,6 +958,20 @@ function buildRawStructureMesh(
       portalDoor.position.set(0, 1.95, 3.12);
       g.add(portalDoor);
 
+      if (snow) {
+        const garland = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.16, 0.14), mats.festiveGreen);
+        garland.position.set(0, 3.45, 3.3);
+        g.add(garland);
+        for (let gi = -2; gi <= 2; gi++) {
+          const bulb = new THREE.Mesh(
+            new THREE.SphereGeometry(0.08, 5, 4),
+            gi % 2 === 0 ? mats.festiveGold : mats.festiveRed,
+          );
+          bulb.position.set(gi * 0.42, 3.38, 3.35);
+          g.add(bulb);
+        }
+      }
+
       for (const bx of [-1.55, 1.55]) {
         const brazier = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.16, 0.44, 6), mats.iron);
         brazier.position.set(bx, 1.25, 3.4);
@@ -730,7 +981,6 @@ function buildRawStructureMesh(
         g.add(ember);
       }
 
-      // Grand Imperial Tier 5–7 Additions (outer gallery wings & minarets)
       if (level >= 5) {
         const wing = new THREE.Mesh(new THREE.BoxGeometry(8.4, 2.9, 3.6), stoneMat);
         wing.position.y = 2.45;
@@ -771,13 +1021,11 @@ function buildRawStructureMesh(
         g.add(crownRing);
       }
 
-      // Chimney smoke anchor
       const smokeAnchor = new THREE.Object3D();
       smokeAnchor.name = 'smoke_emitter';
       smokeAnchor.position.set(-1.8, 1.0 + h + 1.5, -1.8);
       g.add(smokeAnchor);
 
-      // Flagpole + War Banner
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 3.4, 6), mats.goldTrim);
       pole.position.set(0, 1.0 + h + 4.3, 0);
       g.add(pole);
@@ -796,7 +1044,6 @@ function buildRawStructureMesh(
       base.position.y = h * 0.5;
       g.add(base);
 
-      // Stone / Timber buttresses
       for (const bx of [-1.85, 1.85]) {
         const butt = new THREE.Mesh(new THREE.BoxGeometry(0.55, h * 0.85, 2.2), mats.darkStone);
         butt.position.set(bx, h * 0.42, 0);
@@ -806,6 +1053,11 @@ function buildRawStructureMesh(
       const ledge = new THREE.Mesh(new THREE.BoxGeometry(5.24, 0.3, 2.12), mats.darkStone);
       ledge.position.y = h + 0.14;
       g.add(ledge);
+      if (snow) {
+        const ledgeSnow = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.14, 1.75), mats.snowCap);
+        ledgeSnow.position.y = h + 0.32;
+        g.add(ledgeSnow);
+      }
 
       if (level >= 2) {
         const brace = new THREE.Mesh(new THREE.BoxGeometry(5.26, 0.22, 1.98), mats.iron);
@@ -817,6 +1069,11 @@ function buildRawStructureMesh(
         const merlon = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.82, 0.38), wallMat);
         merlon.position.set(i * 1.08, h + 0.6, 0.82);
         g.add(merlon);
+        if (snow) {
+          const mSnow = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.14, 0.4), mats.snowCap);
+          mSnow.position.set(i * 1.08, h + 1.04, 0.82);
+          g.add(mSnow);
+        }
       }
       break;
     }
@@ -833,7 +1090,6 @@ function buildRawStructureMesh(
       const parapet = new THREE.Mesh(new THREE.CylinderGeometry(1.82, 1.55, 0.86, 8), mats.darkStone);
       parapet.position.y = 1.0 + h + 0.32;
       g.add(parapet);
-      // Crenellations on parapet rim
       for (let i = 0; i < 6; i++) {
         const ang = (i / 6) * Math.PI * 2;
         const m = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.5, 0.28), stoneMat);
@@ -847,12 +1103,17 @@ function buildRawStructureMesh(
       );
       roof.position.y = 1.0 + h + 1.85;
       g.add(roof);
+      if (snow) {
+        const roofSnow = new THREE.Mesh(new THREE.ConeGeometry(1.75, 1.25, 8), mats.snowCap);
+        roofSnow.position.y = 1.0 + h + 2.22;
+        g.add(roofSnow);
+      }
       if (level >= 2) {
         const band = new THREE.Mesh(new THREE.CylinderGeometry(1.66, 1.66, 0.24, 8), mats.bronze);
         band.position.y = 1.0 + h * 0.7;
         g.add(band);
       }
-      const torch = new THREE.Mesh(new THREE.SphereGeometry(0.14, 5, 4), mats.forgeGlow);
+      const torch = new THREE.Mesh(new THREE.SphereGeometry(0.16, 5, 4), mats.forgeGlow);
       torch.position.set(0, 1.0 + h * 0.85, 1.48);
       g.add(torch);
 
@@ -880,12 +1141,18 @@ function buildRawStructureMesh(
         cap.position.set(side, h + 2.1, 0);
         cap.rotation.y = Math.PI / 4;
         g.add(cap);
+        if (snow) {
+          const capSnow = new THREE.Mesh(new THREE.ConeGeometry(1.18, 1.05, 4), mats.snowCap);
+          capSnow.position.set(side, h + 2.42, 0);
+          capSnow.rotation.y = Math.PI / 4;
+          g.add(capSnow);
+        }
         if (level >= 2) {
           const trim = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.24, 2.45), mats.bronze);
           trim.position.set(side, h + 0.92, 0);
           g.add(trim);
         }
-        const brazier = new THREE.Mesh(new THREE.SphereGeometry(0.16, 5, 4), mats.forgeGlow);
+        const brazier = new THREE.Mesh(new THREE.SphereGeometry(0.18, 5, 4), mats.forgeGlow);
         brazier.position.set(side * 0.72, 2.8, 1.25);
         g.add(brazier);
       }
@@ -895,6 +1162,11 @@ function buildRawStructureMesh(
       const lintel = new THREE.Mesh(new THREE.BoxGeometry(2.75, 0.35, 2.08), mats.turquoiseDome);
       lintel.position.set(0, h + 0.2, 0);
       g.add(lintel);
+      if (snow) {
+        const bridgeSnow = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.16, 1.9), mats.snowCap);
+        bridgeSnow.position.set(0, h + 0.42, 0);
+        g.add(bridgeSnow);
+      }
 
       if (!options.gateOpen) {
         const door = new THREE.Mesh(new THREE.BoxGeometry(2.35, h - 1.15, 0.38), mats.darkWood);
@@ -937,6 +1209,12 @@ function buildRawStructureMesh(
       roof.position.y = 0.46 + wallH + 0.74;
       roof.rotation.y = Math.PI / 4;
       g.add(roof);
+      if (snow) {
+        const roofSnow = new THREE.Mesh(new THREE.ConeGeometry(1.9, 1.05, 4), mats.snowCap);
+        roofSnow.position.y = 0.46 + wallH + 1.02;
+        roofSnow.rotation.y = Math.PI / 4;
+        g.add(roofSnow);
+      }
       if (level >= 2) {
         const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.45, 0.45), mats.darkStone);
         chimney.position.set(0.75, 0.46 + wallH + 0.6, -0.5);
@@ -977,6 +1255,12 @@ function buildRawStructureMesh(
       barnRoof.position.set(-1.2, barnH + 0.58, -1.2);
       barnRoof.rotation.y = Math.PI / 4;
       g.add(barnRoof);
+      if (snow) {
+        const barnSnow = new THREE.Mesh(new THREE.ConeGeometry(1.4, 0.8, 4), mats.snowCap);
+        barnSnow.position.set(-1.2, barnH + 0.82, -1.2);
+        barnSnow.rotation.y = Math.PI / 4;
+        g.add(barnSnow);
+      }
       if (level >= 3) {
         const sailHub = new THREE.Group();
         sailHub.name = 'windmill_sail';
@@ -1001,6 +1285,12 @@ function buildRawStructureMesh(
       roof.position.set(-0.6, 2.2 + (level - 1) * 0.2, -0.4);
       roof.rotation.y = Math.PI / 4;
       g.add(roof);
+      if (snow) {
+        const roofSnow = new THREE.Mesh(new THREE.ConeGeometry(1.6, 0.8, 4), mats.snowCap);
+        roofSnow.position.set(-0.6, 2.42 + (level - 1) * 0.2, -0.4);
+        roofSnow.rotation.y = Math.PI / 4;
+        g.add(roofSnow);
+      }
       const stacks = Math.min(3, 1 + Math.floor(level / 2));
       for (let row = 0; row < stacks; row++) {
         for (let i = 0; i < 3 - row; i++) {
@@ -1022,6 +1312,12 @@ function buildRawStructureMesh(
       rock.scale.set(1.22, 0.96, 1.02);
       rock.position.set(0, 1.4, -0.5);
       g.add(rock);
+      if (snow) {
+        const rockSnow = new THREE.Mesh(new THREE.DodecahedronGeometry(1.55, 1), mats.snowCap);
+        rockSnow.scale.set(1.25, 0.42, 1.05);
+        rockSnow.position.set(0, 2.85, -0.5);
+        g.add(rockSnow);
+      }
       const frame = new THREE.Mesh(
         new THREE.BoxGeometry(1.55, 1.65, 1.15),
         level >= 3 ? mats.iron : mats.darkWood,
@@ -1057,6 +1353,12 @@ function buildRawStructureMesh(
       roof.position.y = 2.3 + level * 0.14;
       roof.rotation.y = Math.PI / 4;
       g.add(roof);
+      if (snow) {
+        const roofSnow = new THREE.Mesh(new THREE.ConeGeometry(1.9, 0.9, 4), mats.snowCap);
+        roofSnow.position.y = 2.58 + level * 0.14;
+        roofSnow.rotation.y = Math.PI / 4;
+        g.add(roofSnow);
+      }
       const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.72, 2.9 + level * 0.2, 0.72), mats.darkStone);
       chimney.position.set(-0.9, 1.95, -0.7);
       g.add(chimney);
@@ -1092,7 +1394,12 @@ function buildRawStructureMesh(
       roof.position.y = 3.15 + level * 0.2;
       roof.rotation.y = Math.PI / 4;
       g.add(roof);
-      // Barrels & supply crates stacked beside door
+      if (snow) {
+        const roofSnow = new THREE.Mesh(new THREE.ConeGeometry(2.25, 0.95, 4), mats.snowCap);
+        roofSnow.position.y = 3.44 + level * 0.2;
+        roofSnow.rotation.y = Math.PI / 4;
+        g.add(roofSnow);
+      }
       for (const bx of [-1.85, 1.85]) {
         const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.26, 0.65, 8), mats.darkWood);
         barrel.position.set(bx, 0.33, 1.15);
@@ -1127,6 +1434,12 @@ function buildRawStructureMesh(
       awning.position.set(0, 2.28, 0);
       awning.rotation.x = 0.12;
       g.add(awning);
+      if (snow) {
+        const awningSnow = new THREE.Mesh(new THREE.BoxGeometry(3.48, 0.12, 2.96), mats.snowCap);
+        awningSnow.position.set(0, 2.4, 0);
+        awningSnow.rotation.x = 0.12;
+        g.add(awningSnow);
+      }
       if (level >= 2) {
         const cupola = new THREE.Mesh(
           new THREE.SphereGeometry(0.68, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.62),
@@ -1138,7 +1451,6 @@ function buildRawStructureMesh(
       const counter = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.65, 0.85), mats.wood);
       counter.position.set(0, 0.5, 0.3);
       g.add(counter);
-      // Silk & spice sacks
       const sack = new THREE.Mesh(new THREE.SphereGeometry(0.32, 6, 5), mats.wheat);
       sack.scale.y = 1.25;
       sack.position.set(-1.1, 0.45, 1.15);
@@ -1161,6 +1473,12 @@ function buildRawStructureMesh(
       roof.position.y = 3.5 + level * 0.22;
       roof.rotation.y = Math.PI / 4;
       g.add(roof);
+      if (snow) {
+        const roofSnow = new THREE.Mesh(new THREE.ConeGeometry(2.45, 1.0, 4), mats.snowCap);
+        roofSnow.position.y = 3.8 + level * 0.22;
+        roofSnow.rotation.y = Math.PI / 4;
+        g.add(roofSnow);
+      }
       if (level >= 2) {
         const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 2.25, 5), mats.iron);
         pole.position.set(0, 4.35 + level * 0.22, 0);
@@ -1170,7 +1488,6 @@ function buildRawStructureMesh(
         flag.name = 'banner_flag';
         g.add(flag);
       }
-      // Training dummy + shield rack
       const dummyPost = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 1.45, 5), mats.wood);
       dummyPost.position.set(2.35, 0.72, 1.1);
       g.add(dummyPost);
@@ -1199,6 +1516,12 @@ function buildRawStructureMesh(
       roof.position.set(0, 2.6 + level * 0.18, -0.5);
       roof.rotation.y = Math.PI / 4;
       g.add(roof);
+      if (snow) {
+        const roofSnow = new THREE.Mesh(new THREE.ConeGeometry(2.45, 0.92, 4), mats.snowCap);
+        roofSnow.position.set(0, 2.86 + level * 0.18, -0.5);
+        roofSnow.rotation.y = Math.PI / 4;
+        g.add(roofSnow);
+      }
       for (const fx of [-1.85, 1.85]) {
         const fence = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.72, 2.25), mats.darkWood);
         fence.position.set(fx, 0.36, 1.6);
@@ -1207,7 +1530,6 @@ function buildRawStructureMesh(
       const frontFence = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.72, 0.12), mats.darkWood);
       frontFence.position.set(0, 0.36, 2.72);
       g.add(frontFence);
-      // Hay bale in paddock
       const hay = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.55, 0.7), mats.wheat);
       hay.position.set(-0.9, 0.28, 1.75);
       g.add(hay);
@@ -1226,6 +1548,12 @@ function buildRawStructureMesh(
       roof.position.y = 2.85 + level * 0.18;
       roof.rotation.y = Math.PI / 4;
       g.add(roof);
+      if (snow) {
+        const roofSnow = new THREE.Mesh(new THREE.ConeGeometry(2.5, 0.96, 4), mats.snowCap);
+        roofSnow.position.y = 3.14 + level * 0.18;
+        roofSnow.rotation.y = Math.PI / 4;
+        g.add(roofSnow);
+      }
       const crane = new THREE.Mesh(new THREE.BoxGeometry(0.24, 3.1 + level * 0.25, 0.24), mats.wood);
       crane.position.set(2.25, 1.55, 0.5);
       crane.rotation.z = -0.35;
@@ -1243,7 +1571,7 @@ function buildRawStructureMesh(
 }
 
 // =========================================================
-// COMPOSITE 3D MEDIEVAL SOLDIER, CAVALRY & SIEGE RIGS
+// AAA STUDIO SOLDIER, CAVALRY & SIEGE RIGS (BATCHED & SCULPTED)
 // =========================================================
 export interface ArticulatedSoldierRefs {
   root: THREE.Group;
@@ -1259,46 +1587,99 @@ export interface ArticulatedSoldierRefs {
   catapultArm?: THREE.Group;
 }
 
+function buildSculptedBootLegGeometry(): THREE.BufferGeometry {
+  // Lathe boot + shin greave contour centered around hip pivot at y = 0 down to -0.78
+  const pts = [
+    new THREE.Vector2(0.0, -0.78),
+    new THREE.Vector2(0.115, -0.78), // boot sole
+    new THREE.Vector2(0.11, -0.64),
+    new THREE.Vector2(0.082, -0.56), // ankle
+    new THREE.Vector2(0.098, -0.36), // calf/greave
+    new THREE.Vector2(0.105, -0.22), // knee cuff
+    new THREE.Vector2(0.088, 0.0),   // hip joint
+    new THREE.Vector2(0.0, 0.0),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 8);
+  geo.translate(0, 0.39, 0); // match existing pivot convention (mesh placed at y=0.39)
+  return geo;
+}
+
+function buildCurvedShamshirGeometry(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0);
+  shape.lineTo(0.055, 0);
+  shape.quadraticCurveTo(0.085, -0.38, 0.03, -0.78);
+  shape.lineTo(-0.04, -0.84); // curved shamshir point
+  shape.quadraticCurveTo(0.02, -0.4, 0, 0);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.025,
+    bevelEnabled: true,
+    bevelThickness: 0.008,
+    bevelSize: 0.008,
+    bevelSegments: 1,
+    curveSegments: 6,
+  });
+  geo.translate(-0.02, 0, -0.012);
+  return geo;
+}
+
+function buildBattleAxeBladeGeometry(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0.08);
+  shape.lineTo(0.18, 0.19);
+  shape.quadraticCurveTo(0.24, 0, 0.18, -0.21);
+  shape.lineTo(0, -0.09);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.035,
+    bevelEnabled: true,
+    bevelThickness: 0.01,
+    bevelSize: 0.01,
+    bevelSegments: 1,
+  });
+  geo.translate(0, 0, -0.017);
+  return geo;
+}
+
+function buildKiteShieldGeometry(scale = 1.0): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  const w = 0.27 * scale;
+  const h = 0.44 * scale;
+  shape.moveTo(-w, h * 0.65);
+  shape.quadraticCurveTo(0, h * 0.9, w, h * 0.65);
+  shape.lineTo(w * 0.9, -h * 0.1);
+  shape.quadraticCurveTo(w * 0.45, -h * 0.72, 0, -h);
+  shape.quadraticCurveTo(-w * 0.45, -h * 0.72, -w * 0.9, -h * 0.1);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.045,
+    bevelEnabled: true,
+    bevelThickness: 0.012,
+    bevelSize: 0.012,
+    bevelSegments: 1,
+    curveSegments: 5,
+  });
+  geo.translate(0, 0, -0.022);
+  return geo;
+}
+
 function buildSpokedWheel(mats: MaterialBank): THREE.Group {
   const wg = new THREE.Group();
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.075, 6, 12), mats.iron);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.075, 6, 14), mats.iron);
   rim.rotation.y = Math.PI / 2;
   wg.add(rim);
-  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.26, 8), mats.bronze);
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.28, 8), mats.bronze);
   hub.rotation.z = Math.PI / 2;
   wg.add(hub);
+  const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.36, 6), mats.steel);
+  pin.rotation.z = Math.PI / 2;
+  wg.add(pin);
   for (let i = 0; i < 4; i++) {
     const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.78, 0.08), mats.darkWood);
     spoke.rotation.x = (i / 4) * Math.PI;
     wg.add(spoke);
   }
   return wg;
-}
-
-function instantiateParts(
-  parts: BatchedPartSpec[],
-  factionMat: THREE.Material,
-  horseMat?: THREE.Material,
-  cast = true,
-  receive = false,
-): THREE.Mesh[] {
-  const created: THREE.Mesh[] = [];
-  for (let i = 0; i < parts.length; i++) {
-    const p = parts[i];
-    const mat =
-      p.mat === 'faction'
-        ? factionMat
-        : p.mat === 'horse' && horseMat
-          ? horseMat
-          : (p.mat as THREE.Material);
-    const m = new THREE.Mesh(p.geo, mat);
-    m.castShadow = cast;
-    m.receiveShadow = receive;
-    m.matrixAutoUpdate = false;
-    m.updateMatrix();
-    created.push(m);
-  }
-  return created;
 }
 
 function getSharedWheelParts(mats: MaterialBank, cache: ModelCacheEntry): BatchedPartSpec[] {
@@ -1323,37 +1704,63 @@ function buildSoldierTemplate(
   unitType: UnitType,
   mats: MaterialBank,
   cache: ModelCacheEntry,
+  winterFur: boolean,
 ): CachedSoldierTemplate {
   const dummyFaction = mats.getBannerMat('#c99432');
   const dummyHorse = mats.horseBrown;
 
   if (unitType === 'ram') {
     const frame = new THREE.Group();
-    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.3, 3.25), mats.darkWood);
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.32, 3.3), mats.darkWood);
     chassis.position.y = 0.52;
     frame.add(chassis);
-    for (const px of [-0.75, 0.75]) {
-      for (const pz of [-1.2, 1.2]) {
+    for (const px of [-0.76, 0.76]) {
+      for (const pz of [-1.2, 0, 1.2]) {
         const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.05, 0.14), mats.wood);
         post.position.set(px, 1.0, pz);
         frame.add(post);
       }
+      // Suspension chains
+      const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.9, 5), mats.iron);
+      chain.position.set(px * 0.25, 1.38, -0.4);
+      chain.rotation.z = px > 0 ? 0.22 : -0.22;
+      frame.add(chain);
     }
-    const roofL = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.14, 3.15), mats.leather);
+    const roofL = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.14, 3.22), mats.leather);
     roofL.position.set(-0.48, 1.54, 0);
     roofL.rotation.z = 0.65;
     frame.add(roofL);
-    const roofR = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.14, 3.15), mats.leather);
+    const roofR = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.14, 3.22), mats.leather);
     roofR.position.set(0.48, 1.54, 0);
     roofR.rotation.z = -0.65;
     frame.add(roofR);
-    const ridge = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.16, 3.2), mats.iron);
+    // Iron reinforcing straps & rivets on roof
+    for (const rz of [-1.1, 0, 1.1]) {
+      const strapL = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.16, 0.1), mats.iron);
+      strapL.position.set(-0.48, 1.55, rz);
+      strapL.rotation.z = 0.65;
+      const strapR = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.16, 0.1), mats.iron);
+      strapR.position.set(0.48, 1.55, rz);
+      strapR.rotation.z = -0.65;
+      frame.add(strapL, strapR);
+    }
+    const ridge = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.18, 3.26), mats.iron);
     ridge.position.set(0, 1.9, 0);
     frame.add(ridge);
+    // Faction shield emblem mounted on front gable
+    const crest = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.08, 7), dummyFaction);
+    crest.rotation.x = Math.PI / 2;
+    crest.position.set(0, 1.65, -1.62);
+    frame.add(crest);
 
-    const ramChassisStatic = mergeGroupMeshes(frame, { cache });
+    const ramChassisStatic = mergeGroupMeshes(frame, { factionMat: dummyFaction, cache });
     const ramLogGeo = new THREE.CylinderGeometry(0.24, 0.28, 3.65, 10);
-    const ramHeadGeo = new THREE.ConeGeometry(0.34, 0.75, 8);
+    const headBase = new THREE.ConeGeometry(0.35, 0.78, 8);
+    const collar = new THREE.CylinderGeometry(0.32, 0.32, 0.18, 8);
+    collar.translate(0, 0.35, 0);
+    const ramHeadGeo = mergeGeometries([headBase, collar], false) || headBase;
+    headBase.dispose();
+    collar.dispose();
     cache.disposables.push(ramLogGeo, ramHeadGeo);
 
     return {
@@ -1371,37 +1778,47 @@ function buildSoldierTemplate(
 
   if (unitType === 'catapult') {
     const baseGrp = new THREE.Group();
-    const base = new THREE.Mesh(new THREE.BoxGeometry(1.95, 0.28, 3.05), mats.darkWood);
+    const base = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.28, 3.1), mats.darkWood);
     base.position.y = 0.52;
     baseGrp.add(base);
     for (const ux of [-0.78, 0.78]) {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.65, 0.22), mats.wood);
-      post.position.set(ux, 1.38, -0.2);
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.7, 0.22), mats.wood);
+      post.position.set(ux, 1.4, -0.2);
       baseGrp.add(post);
-      const brace = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.45, 0.16), mats.darkWood);
+      const brace = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.48, 0.16), mats.darkWood);
       brace.position.set(ux, 1.15, 0.45);
       brace.rotation.x = 0.6;
       baseGrp.add(brace);
+      const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.24, 0.26), mats.iron);
+      bracket.position.set(ux, 0.72, -0.2);
+      baseGrp.add(bracket);
     }
-    const crossbar = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.24, 0.24), mats.wood);
-    crossbar.position.set(0, 2.12, -0.2);
+    const crossbar = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.26, 0.26), mats.wood);
+    crossbar.position.set(0, 2.15, -0.2);
     baseGrp.add(crossbar);
-    const torsionCoil = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 1.6, 8), mats.leather);
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.28, 0.34), mats.leather);
+    pad.position.set(0, 2.12, -0.15);
+    baseGrp.add(pad);
+    const torsionCoil = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 1.66, 8), mats.leather);
     torsionCoil.rotation.z = Math.PI / 2;
     torsionCoil.position.set(0, 0.9, 0.5);
     baseGrp.add(torsionCoil);
+    const ratchet = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.12, 8), mats.iron);
+    ratchet.rotation.z = Math.PI / 2;
+    ratchet.position.set(0.96, 0.9, 0.5);
+    baseGrp.add(ratchet);
     const catapultBaseStatic = mergeGroupMeshes(baseGrp, { cache });
 
     const armGroup = new THREE.Group();
-    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 2.65), mats.wood);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 2.7), mats.wood);
     arm.position.set(0, 0.92, -0.82);
     arm.rotation.x = 0.65;
     armGroup.add(arm);
-    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.22, 0.28, 8), mats.iron);
-    cup.position.set(0, 1.78, -1.78);
+    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.22, 0.3, 8), mats.iron);
+    cup.position.set(0, 1.8, -1.8);
     armGroup.add(cup);
-    const loadedStone = new THREE.Mesh(new THREE.DodecahedronGeometry(0.24, 0), mats.darkStone);
-    loadedStone.position.set(0, 1.9, -1.78);
+    const loadedStone = new THREE.Mesh(new THREE.DodecahedronGeometry(0.26, 0), mats.darkStone);
+    loadedStone.position.set(0, 1.94, -1.8);
     armGroup.add(loadedStone);
     const catapultArmStatic = mergeGroupMeshes(armGroup, { cache });
 
@@ -1423,19 +1840,42 @@ function buildSoldierTemplate(
 
   if (unitType === 'cavalry') {
     const horseGroup = new THREE.Group();
-    const barrel = new THREE.Mesh(new THREE.CapsuleGeometry(0.36, 1.06, 5, 8), dummyHorse);
+    const barrel = new THREE.Mesh(new THREE.CapsuleGeometry(0.36, 1.08, 6, 10), dummyHorse);
     barrel.rotation.x = Math.PI / 2;
     barrel.position.set(0, 1.15, 0);
     horseGroup.add(barrel);
 
-    const saddle = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.28, 0.78), dummyFaction);
-    saddle.position.set(0, 1.42, 0.04);
-    horseGroup.add(saddle);
+    // Flowing Faction Caparison Cloth & Gold Trim
+    const caparison = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.34, 1.32), dummyFaction);
+    caparison.position.set(0, 1.24, 0.04);
+    horseGroup.add(caparison);
+    const capTrim = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.06, 1.34), mats.goldTrim);
+    capTrim.position.set(0, 1.08, 0.04);
+    horseGroup.add(capTrim);
 
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.26, 0.82, 7), dummyHorse);
+    // Leather War Saddle + High Cantle + Iron Stirrups
+    const saddle = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.14, 0.62), mats.leather);
+    saddle.position.set(0, 1.48, 0.04);
+    horseGroup.add(saddle);
+    const cantle = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.22, 0.14), mats.leather);
+    cantle.position.set(0, 1.6, 0.32);
+    horseGroup.add(cantle);
+    for (const sx of [-0.41, 0.41]) {
+      const stirrup = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.36, 0.08), mats.iron);
+      stirrup.position.set(sx, 1.15, 0.02);
+      horseGroup.add(stirrup);
+    }
+
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.28, 0.84, 8), dummyHorse);
     neck.position.set(0, 1.56, -0.66);
     neck.rotation.x = -0.65;
     horseGroup.add(neck);
+
+    // Crinet neck armor plates
+    const crinet = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.52, 0.16), mats.steel);
+    crinet.position.set(0, 1.66, -0.73);
+    crinet.rotation.x = -0.65;
+    horseGroup.add(crinet);
 
     const mane = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.65, 0.16), mats.horseBlack);
     mane.position.set(0, 1.65, -0.56);
@@ -1447,13 +1887,20 @@ function buildSoldierTemplate(
     head.rotation.x = 0.42;
     horseGroup.add(head);
 
-    const chamfron = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.12, 0.34), mats.steel);
-    chamfron.position.set(0, 1.98, -0.95);
+    // Ears
+    for (const ex of [-0.08, 0.08]) {
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.14, 4), dummyHorse);
+      ear.position.set(ex, 2.08, -0.82);
+      horseGroup.add(ear);
+    }
+
+    const chamfron = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 0.42), mats.steel);
+    chamfron.position.set(0, 1.98, -0.96);
     chamfron.rotation.x = 0.42;
     horseGroup.add(chamfron);
 
-    const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.11, 0.78, 6), mats.horseBlack);
-    tail.position.set(0, 1.05, 0.86);
+    const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.12, 0.82, 6), mats.horseBlack);
+    tail.position.set(0, 1.05, 0.88);
     tail.rotation.x = 0.45;
     horseGroup.add(tail);
 
@@ -1462,7 +1909,7 @@ function buildSoldierTemplate(
       horseMat: dummyHorse,
       cache,
     });
-    horseLegGeo = new THREE.CylinderGeometry(0.08, 0.06, 0.96, 6);
+    horseLegGeo = new THREE.CylinderGeometry(0.085, 0.055, 0.96, 6);
     cache.disposables.push(horseLegGeo);
     horseLegPos = [
       [-0.2, -0.45],
@@ -1480,137 +1927,265 @@ function buildSoldierTemplate(
       ? mats.leather
       : mats.iron;
 
-  const leftLegGeo = new THREE.CylinderGeometry(0.09, 0.075, 0.78, 6);
+  const leftLegGeo = buildSculptedBootLegGeometry();
   const rightLegGeo = leftLegGeo;
   cache.disposables.push(leftLegGeo);
 
   const bodyGroup = new THREE.Group();
-  const tunic = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 0.44, 7), dummyFaction);
+  const tunic = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.29, 0.44, 8), dummyFaction);
   tunic.position.y = 0.08;
   bodyGroup.add(tunic);
 
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.52, 0.27), armorMat);
+  // Tunic gold hem band
+  const hemBand = new THREE.Mesh(new THREE.CylinderGeometry(0.295, 0.3, 0.05, 8), mats.goldTrim);
+  hemBand.position.y = -0.11;
+  bodyGroup.add(hemBand);
+
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.52, 0.28), armorMat);
   torso.position.y = 0.4;
   bodyGroup.add(torso);
-  const belt = new THREE.Mesh(new THREE.BoxGeometry(0.47, 0.08, 0.29), mats.leather);
+
+  // Breastplate / lamellar chest trim & baldric strap
+  const breastTrim = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.24, 0.31), mats.bronze);
+  breastTrim.position.set(0, 0.47, 0);
+  bodyGroup.add(breastTrim);
+
+  const belt = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.09, 0.3), mats.leather);
   belt.position.y = 0.2;
   bodyGroup.add(belt);
+  const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.32), mats.goldTrim);
+  buckle.position.y = 0.2;
+  bodyGroup.add(buckle);
+
+  // Hip Scabbard (on swordsmen, spearmen, cavalry, heavy infantry)
+  if (unitType !== 'archer' && unitType !== 'crossbowman') {
+    const scabbard = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.6, 0.09), mats.leather);
+    scabbard.position.set(-0.24, 0.08, 0.06);
+    scabbard.rotation.x = 0.45;
+    scabbard.rotation.z = 0.16;
+    bodyGroup.add(scabbard);
+    const chape = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.1, 0.095), mats.goldTrim);
+    chape.position.set(-0.29, -0.16, 0.18);
+    chape.rotation.x = 0.45;
+    bodyGroup.add(chape);
+  }
 
   let capeGeo: THREE.BufferGeometry | undefined;
   if (isHeavy || unitType === 'swordsman') {
-    capeGeo = new THREE.PlaneGeometry(0.42, 0.68);
+    capeGeo = new THREE.PlaneGeometry(0.44, 0.7);
     cache.disposables.push(capeGeo);
   }
 
+  // Winter Fur Shoulder Collar or Heavy Pauldrons
+  if (winterFur) {
+    const furCollar = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.075, 5, 10), mats.winterFur);
+    furCollar.rotation.x = Math.PI / 2;
+    furCollar.position.y = 0.64;
+    bodyGroup.add(furCollar);
+  }
   if (isHeavy || unitType === 'swordsman') {
-    for (const sx of [-0.27, 0.27]) {
-      const pauldron = new THREE.Mesh(new THREE.SphereGeometry(0.115, 6, 5), mats.steel);
+    for (const sx of [-0.28, 0.28]) {
+      const pauldron = new THREE.Mesh(new THREE.SphereGeometry(0.125, 7, 5), mats.steel);
       pauldron.position.set(sx, 0.6, 0);
       bodyGroup.add(pauldron);
+      const pTrim = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.018, 4, 8), mats.goldTrim);
+      pTrim.position.set(sx, 0.54, 0);
+      pTrim.rotation.x = Math.PI / 2;
+      bodyGroup.add(pTrim);
     }
   }
 
+  // Back Quiver with Visible Feathered Arrows for Ranged Troops
   if (unitType === 'archer' || unitType === 'crossbowman') {
-    const quiver = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.05, 0.42, 6), mats.leather);
-    quiver.position.set(-0.12, 0.46, 0.18);
+    const quiver = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.055, 0.44, 6), mats.leather);
+    quiver.position.set(-0.12, 0.46, 0.19);
     quiver.rotation.z = -0.35;
     bodyGroup.add(quiver);
+    for (let ai = -1; ai <= 1; ai++) {
+      const fletch = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.16, 0.025), mats.wheat);
+      fletch.position.set(-0.02 + ai * 0.03, 0.68, 0.21);
+      fletch.rotation.z = -0.35;
+      bodyGroup.add(fletch);
+    }
   }
 
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), mats.skin);
+  // Sculpted Face + Beard/Chin Detail
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.145, 9, 7), mats.skin);
   head.position.y = 0.8;
   bodyGroup.add(head);
+  const beard = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.11, 0.12), mats.horseBlack);
+  beard.position.set(0, 0.72, -0.09);
+  bodyGroup.add(beard);
 
+  // Authentic Timurid Conical Helmet, Cheek Plates, Brow Rim & Nasal Guard
   const helmMat = unitType === 'archer' ? mats.leather : mats.steel;
   const helmDome = new THREE.Mesh(
-    new THREE.SphereGeometry(0.16, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.6),
+    new THREE.SphereGeometry(0.165, 9, 6, 0, Math.PI * 2, 0, Math.PI * 0.6),
     helmMat,
   );
   helmDome.position.y = 0.82;
   bodyGroup.add(helmDome);
 
+  const helmRim = new THREE.Mesh(new THREE.CylinderGeometry(0.172, 0.172, 0.04, 10), mats.bronze);
+  helmRim.position.y = 0.82;
+  bodyGroup.add(helmRim);
+
+  if (unitType !== 'archer') {
+    const nasalGuard = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.13, 0.04), mats.steel);
+    nasalGuard.position.set(0, 0.79, -0.165);
+    bodyGroup.add(nasalGuard);
+  }
+  if (isHeavy) {
+    for (const cx of [-0.14, 0.14]) {
+      const cheek = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.15, 0.11), mats.steel);
+      cheek.position.set(cx, 0.75, -0.04);
+      bodyGroup.add(cheek);
+    }
+  }
+
   if (isHeavy || unitType === 'swordsman' || unitType === 'spearman') {
-    const spire = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.18, 6), mats.bronze);
-    spire.position.y = 1.0;
+    const spire = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.2, 6), mats.goldTrim);
+    spire.position.y = 1.01;
     bodyGroup.add(spire);
     if (unitType === 'cavalry' || unitType === 'heavy_infantry') {
-      const plume = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.24, 5), dummyFaction);
-      plume.position.set(0, 0.98, 0.12);
-      plume.rotation.x = 0.7;
+      const plume = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.28, 5), dummyFaction);
+      plume.position.set(0, 0.99, 0.13);
+      plume.rotation.x = 0.72;
       bodyGroup.add(plume);
     }
   }
   const bodyStatic = mergeGroupMeshes(bodyGroup, { factionMat: dummyFaction, cache });
 
+  // Left Arm + Sculpted Kite/Round Shield
   const shieldArm = new THREE.Group();
-  const lArmMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.055, 0.48, 6), armorMat);
+  const lArmMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.058, 0.48, 6), armorMat);
   lArmMesh.position.set(0, -0.2, 0);
   shieldArm.add(lArmMesh);
   if (
     unitType === 'swordsman' ||
     unitType === 'shield_warrior' ||
     unitType === 'heavy_infantry' ||
-    unitType === 'cavalry'
+    unitType === 'cavalry' ||
+    unitType === 'spearman'
   ) {
-    const shieldSize = unitType === 'shield_warrior' ? 0.44 : 0.33;
-    const shield = new THREE.Mesh(
-      new THREE.CylinderGeometry(shieldSize, shieldSize * 0.85, 0.065, 8),
-      dummyFaction,
-    );
-    shield.rotation.x = Math.PI / 2;
-    shield.rotation.z = Math.PI / 2;
-    shield.position.set(-0.1, -0.24, -0.18);
-    shieldArm.add(shield);
-
-    const boss = new THREE.Mesh(new THREE.SphereGeometry(0.085, 6, 5), mats.bronze);
-    boss.position.set(-0.14, -0.24, -0.18);
-    shieldArm.add(boss);
+    if (unitType === 'shield_warrior' || unitType === 'heavy_infantry') {
+      const kiteScale = unitType === 'shield_warrior' ? 1.18 : 0.9;
+      const kShield = new THREE.Mesh(buildKiteShieldGeometry(kiteScale), dummyFaction);
+      kShield.rotation.y = -Math.PI / 2;
+      kShield.position.set(-0.12, -0.24, -0.14);
+      shieldArm.add(kShield);
+      const boss = new THREE.Mesh(new THREE.SphereGeometry(0.085, 6, 5), mats.goldTrim);
+      boss.position.set(-0.16, -0.2, -0.14);
+      shieldArm.add(boss);
+    } else {
+      const shieldSize = unitType === 'spearman' ? 0.24 : 0.34;
+      const shield = new THREE.Mesh(
+        new THREE.CylinderGeometry(shieldSize, shieldSize * 0.85, 0.065, 10),
+        dummyFaction,
+      );
+      shield.rotation.x = Math.PI / 2;
+      shield.rotation.z = Math.PI / 2;
+      shield.position.set(-0.1, -0.24, -0.18);
+      shieldArm.add(shield);
+      const rim = new THREE.Mesh(
+        new THREE.TorusGeometry(shieldSize * 0.94, 0.022, 4, 10),
+        mats.steel,
+      );
+      rim.rotation.y = Math.PI / 2;
+      rim.position.set(-0.1, -0.24, -0.18);
+      shieldArm.add(rim);
+      const boss = new THREE.Mesh(new THREE.SphereGeometry(0.085, 6, 5), mats.bronze);
+      boss.position.set(-0.14, -0.24, -0.18);
+      shieldArm.add(boss);
+    }
   }
   const shieldArmStatic = mergeGroupMeshes(shieldArm, { factionMat: dummyFaction, cache });
 
+  // Right Arm + Unit-Signature Sculpted Weaponry
   const weaponArm = new THREE.Group();
-  const rArmMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.055, 0.48, 6), armorMat);
+  const rArmMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.058, 0.48, 6), armorMat);
   rArmMesh.position.set(0, -0.2, 0);
   weaponArm.add(rArmMesh);
-  if (unitType === 'swordsman' || unitType === 'heavy_infantry' || unitType === 'shield_warrior') {
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.76, 0.095), mats.steel);
-    blade.position.set(0, -0.46, -0.34);
-    blade.rotation.x = -Math.PI / 3;
+  if (unitType === 'swordsman' || unitType === 'shield_warrior') {
+    const blade = new THREE.Mesh(buildCurvedShamshirGeometry(), mats.steel);
+    blade.position.set(0, -0.34, -0.14);
+    blade.rotation.x = Math.PI / 3.2;
+    blade.rotation.y = Math.PI / 2;
     weaponArm.add(blade);
-    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.05, 0.06), mats.bronze);
-    guard.position.set(0, -0.32, -0.1);
+    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.055, 0.07), mats.goldTrim);
+    guard.position.set(0, -0.34, -0.12);
     weaponArm.add(guard);
+    const pommel = new THREE.Mesh(new THREE.SphereGeometry(0.045, 5, 4), mats.bronze);
+    pommel.position.set(0, -0.36, 0.02);
+    weaponArm.add(pommel);
+  } else if (unitType === 'heavy_infantry') {
+    // Heavy Timurid Bearded Battle Axe
+    const haft = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.035, 1.08, 6), mats.darkWood);
+    haft.position.set(0, -0.45, -0.34);
+    haft.rotation.x = -Math.PI / 2.9;
+    weaponArm.add(haft);
+    const axeHead = new THREE.Mesh(buildBattleAxeBladeGeometry(), mats.steel);
+    axeHead.position.set(0, -0.48, -0.76);
+    axeHead.rotation.y = Math.PI / 2;
+    axeHead.rotation.z = -0.35;
+    weaponArm.add(axeHead);
+    const socket = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.14, 6), mats.bronze);
+    socket.position.set(0, -0.48, -0.74);
+    socket.rotation.x = -Math.PI / 2.9;
+    weaponArm.add(socket);
   } else if (unitType === 'spearman' || unitType === 'cavalry') {
-    const shaftLen = unitType === 'cavalry' ? 2.45 : 2.1;
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, shaftLen, 6), mats.wood);
+    const shaftLen = unitType === 'cavalry' ? 2.55 : 2.15;
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, shaftLen, 6), mats.wood);
     shaft.position.set(0, -0.1, -0.45);
     shaft.rotation.x = -Math.PI / 2.4;
     weaponArm.add(shaft);
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.26, 6), mats.steel);
-    tip.position.set(0, 0.16, -shaftLen * 0.56);
+    const ferrule = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 0.12, 6), mats.bronze);
+    ferrule.position.set(0, 0.08, -shaftLen * 0.5);
+    ferrule.rotation.x = -Math.PI / 2.4;
+    weaponArm.add(ferrule);
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.28, 4), mats.steel);
+    tip.position.set(0, 0.18, -shaftLen * 0.58);
     tip.rotation.x = -Math.PI / 2.4;
     weaponArm.add(tip);
     if (unitType === 'cavalry') {
-      const pennant = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 0.42), dummyFaction);
+      const pennant = new THREE.Mesh(new THREE.PlaneGeometry(0.22, 0.48), dummyFaction);
       pennant.position.set(0, 0.05, -shaftLen * 0.44);
       weaponArm.add(pennant);
     }
   } else if (unitType === 'archer') {
-    const bow = new THREE.Mesh(
-      new THREE.TorusGeometry(0.38, 0.026, 5, 10, Math.PI * 1.15),
-      mats.wood,
-    );
-    bow.position.set(-0.15, -0.15, -0.32);
-    bow.rotation.y = Math.PI / 2;
-    bow.rotation.z = -0.3;
+    // Composite Recurve Bow + Bowstring + Nocked Arrow
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0.42, 0.08),
+      new THREE.Vector3(0, 0.22, -0.14),
+      new THREE.Vector3(0, 0.0, -0.2),
+      new THREE.Vector3(0, -0.22, -0.14),
+      new THREE.Vector3(0, -0.42, 0.08),
+    ]);
+    const bow = new THREE.Mesh(new THREE.TubeGeometry(curve, 10, 0.025, 5, false), mats.wood);
+    bow.position.set(-0.16, -0.15, -0.34);
     weaponArm.add(bow);
+    const bowString = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.84, 4), mats.wheat);
+    bowString.position.set(-0.16, -0.15, -0.26);
+    weaponArm.add(bowString);
+    const nockedArrow = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.68, 5), mats.wood);
+    nockedArrow.rotation.x = Math.PI / 2;
+    nockedArrow.position.set(-0.16, -0.15, -0.44);
+    weaponArm.add(nockedArrow);
   } else if (unitType === 'crossbowman') {
-    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.68), mats.darkWood);
-    stock.position.set(-0.08, -0.22, -0.3);
+    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.085, 0.72), mats.darkWood);
+    stock.position.set(-0.08, -0.22, -0.32);
     weaponArm.add(stock);
-    const prod = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.05, 0.06), mats.iron);
-    prod.position.set(-0.08, -0.2, -0.58);
+    const prod = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.05, 0.06), mats.steel);
+    prod.position.set(-0.08, -0.2, -0.6);
     weaponArm.add(prod);
+    const stirrup = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.015, 4, 8), mats.iron);
+    stirrup.rotation.x = Math.PI / 2;
+    stirrup.position.set(-0.08, -0.22, -0.7);
+    weaponArm.add(stirrup);
+    const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.44, 5), mats.steel);
+    bolt.rotation.x = Math.PI / 2;
+    bolt.position.set(-0.08, -0.17, -0.46);
+    weaponArm.add(bolt);
   }
   const weaponArmStatic = mergeGroupMeshes(weaponArm, { factionMat: dummyFaction, cache });
 
@@ -1634,18 +2209,19 @@ export function buildSoldierModel(
   factionColor: string,
   mats: MaterialBank,
   scale = 1.0,
+  options: { winterFur?: boolean } = {},
 ): ArticulatedSoldierRefs {
   const root = new THREE.Group();
   const factionMat = mats.getBannerMat(factionColor);
   const cache = getModelCache(mats);
+  const tplKey = `${unitType}|${options.winterFur ? 'wf' : 'std'}`;
 
-  let tpl = cache.soldiers.get(unitType);
+  let tpl = cache.soldiers.get(tplKey);
   if (!tpl) {
-    tpl = buildSoldierTemplate(unitType, mats, cache);
-    cache.soldiers.set(unitType, tpl);
+    tpl = buildSoldierTemplate(unitType, mats, cache, Boolean(options.winterFur));
+    cache.soldiers.set(tplKey, tpl);
   }
 
-  // Siege Weapons with Spoked Iron-Rimmed Wheels (batched static chassis + shared wheel geos)
   if (unitType === 'ram') {
     addContactShadow(root, mats, 2.5, 3.9);
     const frame = new THREE.Group();
@@ -1726,7 +2302,6 @@ export function buildSoldierModel(
     };
   }
 
-  // Cavalry: Multi-part Horse (batched body + animated legs) + Mounted Rider
   const horseLegs: THREE.Mesh[] = [];
   let riderOffsetY = 0;
 
@@ -1754,7 +2329,6 @@ export function buildSoldierModel(
     addContactShadow(root, mats, 0.95, 0.95);
   }
 
-  // Human Soldier Body (batched per limb/torso, preserving full skeletal articulation)
   const human = new THREE.Group();
   human.position.y = riderOffsetY;
   human.matrixAutoUpdate = false;
@@ -1810,18 +2384,22 @@ export function buildSoldierModel(
 }
 
 // =========================================================
-// REALISTIC MULTI-TIER MEDIEVAL CONIFERS & NATURAL ROCKS
+// REALISTIC MULTI-TIER CONIFERS (WITH OPTIONAL SNOW CAPS) & ROCKS
 // =========================================================
-export function createTreePrototypes(tex?: ProceduralTextureSet): {
+export function createTreePrototypes(
+  tex?: ProceduralTextureSet,
+  snowy = false,
+): {
   trunkGeo: THREE.BufferGeometry;
   foliageGeo: THREE.BufferGeometry;
+  snowCapGeo: THREE.BufferGeometry | null;
   trunkMat: THREE.MeshStandardMaterial;
   foliageMat: THREE.MeshStandardMaterial;
+  snowCapMat: THREE.MeshStandardMaterial | null;
 } {
   const trunkGeo = new THREE.CylinderGeometry(0.16, 0.38, 2.5, 6);
   trunkGeo.translate(0, 1.25, 0);
 
-  // Merge 3 overlapping conical bough tiers into a single crisp conifer geometry
   const tier1 = new THREE.ConeGeometry(1.55, 2.1, 7);
   tier1.translate(0, 2.3, 0);
   const tier2 = new THREE.ConeGeometry(1.22, 1.9, 7);
@@ -1836,6 +2414,29 @@ export function createTreePrototypes(tex?: ProceduralTextureSet): {
   tier2.dispose();
   tier3.dispose();
 
+  let snowCapGeo: THREE.BufferGeometry | null = null;
+  let snowCapMat: THREE.MeshStandardMaterial | null = null;
+  if (snowy) {
+    const s1 = new THREE.ConeGeometry(1.18, 0.9, 7);
+    s1.translate(0, 2.95, 0);
+    const s2 = new THREE.ConeGeometry(0.92, 0.85, 7);
+    s2.rotateY(0.35);
+    s2.translate(0, 4.02, 0);
+    const s3 = new THREE.ConeGeometry(0.65, 0.78, 7);
+    s3.rotateY(0.7);
+    s3.translate(0, 4.92, 0);
+    snowCapGeo = mergeGeometries([s1, s2, s3], false) || s1;
+    s1.dispose();
+    s2.dispose();
+    s3.dispose();
+    snowCapMat = new THREE.MeshStandardMaterial({
+      color: 0xf2f8ff,
+      roughness: 0.74,
+      metalness: 0.02,
+      flatShading: true,
+    });
+  }
+
   const trunkMat = new THREE.MeshStandardMaterial({
     map: tex?.bark ?? null,
     normalMap: tex?.barkNormal ?? null,
@@ -1845,16 +2446,19 @@ export function createTreePrototypes(tex?: ProceduralTextureSet): {
     metalness: 0.02,
   });
   const foliageMat = new THREE.MeshStandardMaterial({
-    color: 0x32542a,
+    color: snowy ? 0x264b42 : 0xffffff,
     roughness: 0.86,
     metalness: 0.0,
     flatShading: true,
   });
 
-  return { trunkGeo, foliageGeo, trunkMat, foliageMat };
+  return { trunkGeo, foliageGeo, snowCapGeo, trunkMat, foliageMat, snowCapMat };
 }
 
-export function createRockPrototype(tex?: ProceduralTextureSet): {
+export function createRockPrototype(
+  tex?: ProceduralTextureSet,
+  tintHex = 0x77736b,
+): {
   rockGeo: THREE.BufferGeometry;
   rockMat: THREE.MeshStandardMaterial;
 } {
@@ -1874,7 +2478,7 @@ export function createRockPrototype(tex?: ProceduralTextureSet): {
     map: tex?.stone ?? null,
     normalMap: tex?.stoneNormal ?? null,
     normalScale: new THREE.Vector2(0.65, 0.65),
-    color: 0x77736b,
+    color: tintHex,
     roughness: 0.94,
     metalness: 0.03,
     flatShading: true,

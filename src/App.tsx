@@ -20,6 +20,7 @@ import {
   upgradeBuildingInSettlement,
 } from './game/store';
 import { DefenseTrapKey } from './game/data';
+import { MAP_THEMES, MAP_THEME_ORDER, resolveMapTheme } from './game/maps';
 import { multiplayerClient } from './game/multiplayer';
 import { tacticalAudio } from './game/audio';
 import {
@@ -33,6 +34,7 @@ import {
   DefensePlan,
   GameState,
   GovernorRole,
+  MapThemeId,
   UnitType,
 } from './game/types';
 import { GraphicsQuality } from './three/engine';
@@ -44,6 +46,7 @@ import {
   Crown,
   HelpCircle,
   LogOut,
+  Map as MapIcon,
   Maximize2,
   Menu,
   Minimize2,
@@ -59,6 +62,7 @@ import {
 } from 'lucide-react';
 
 const QUALITY_KEY = 'buyuk_saltanat_quality';
+const MAP_THEME_KEY = 'buyuk_saltanat_map_theme';
 const SOLO_STORAGE_KEY = 'buyuk_saltanat_save_v2';
 
 type AppScreen = 'lobby' | 'solo' | 'online';
@@ -128,6 +132,14 @@ function GameAppShell() {
       return saved === 'high' ? 'high' : 'fast';
     } catch {
       return 'fast';
+    }
+  });
+  const [mapTheme, setMapTheme] = useState<MapThemeId>(() => {
+    try {
+      const saved = localStorage.getItem(MAP_THEME_KEY);
+      return resolveMapTheme(saved || gameState.mapTheme).id;
+    } catch {
+      return resolveMapTheme(gameState.mapTheme).id;
     }
   });
 
@@ -284,9 +296,25 @@ function GameAppShell() {
     [mpRoom],
   );
 
+  const handleChangeMapTheme = (nextTheme: MapThemeId) => {
+    setMapTheme(nextTheme);
+    try {
+      localStorage.setItem(MAP_THEME_KEY, nextTheme);
+    } catch {
+      // ignore
+    }
+    setGameState((prev) => {
+      const updated = { ...prev, mapTheme: nextTheme };
+      saveGameState(updated);
+      return updated;
+    });
+  };
+
   // Lobby handlers
   const handlePlaySolo = (fresh: boolean) => {
-    const nextState = fresh ? createInitialGameState() : loadSavedGameState();
+    const nextState = fresh
+      ? createInitialGameState(mapTheme)
+      : { ...loadSavedGameState(), mapTheme };
     saveGameState(nextState);
     setHasSavedSolo(true);
     setGameState(nextState);
@@ -542,7 +570,7 @@ function GameAppShell() {
   };
 
   const handleResetCampaign = () => {
-    const fresh = createInitialGameState();
+    const fresh = createInitialGameState(mapTheme);
     saveGameState(fresh);
     setGameState(fresh);
     setConfirmReset(false);
@@ -560,6 +588,8 @@ function GameAppShell() {
         connecting={multiplayerClient.connecting}
         error={multiplayerClient.lastError}
         hasSavedSolo={hasSavedSolo}
+        mapTheme={mapTheme}
+        onChangeMapTheme={handleChangeMapTheme}
         onCreateRoom={(name) => {
           void multiplayerClient.createRoom(name);
         }}
@@ -662,6 +692,22 @@ function GameAppShell() {
           >
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
+
+          <div className="flex items-center gap-1 px-2 py-1 rounded bg-[#1a2029] border border-[#b49256]/35 text-[11px] text-[#f0e6d2]">
+            <MapIcon className="w-3.5 h-3.5 text-[#d4a44a] shrink-0" />
+            <select
+              value={mapTheme}
+              onChange={(e) => handleChangeMapTheme(e.target.value as MapThemeId)}
+              title="Xarita va atmosferani almashtirish"
+              className="bg-transparent focus:outline-none cursor-pointer text-[11px] text-[#f0e6d2]"
+            >
+              {MAP_THEME_ORDER.map((id) => (
+                <option key={id} value={id} className="bg-[#141820] text-[#f3ede0]">
+                  {MAP_THEMES[id].shortName}
+                </option>
+              ))}
+            </select>
+          </div>
 
           <button
             onClick={toggleQuality}
@@ -798,6 +844,27 @@ function GameAppShell() {
           <div className="flex items-center justify-between text-[11px] text-[#cfc7b4] font-mono-num px-1">
             <span>Qal'alar: {activeOwnedCount}/{activeSettlements.length}</span>
             <span>Qishloqlar: {activeVillagesOwnedCount}/{activeVillages.length}</span>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <span className="text-[10px] uppercase tracking-wider text-[#c9a55c] font-semibold">
+              Xarita va Atmosfera
+            </span>
+            <div className="grid grid-cols-2 gap-1">
+              {MAP_THEME_ORDER.map((id) => (
+                <button
+                  key={id}
+                  onClick={() => handleChangeMapTheme(id)}
+                  className={`px-2 py-1.5 rounded-lg border text-[11px] font-semibold text-left truncate ${
+                    mapTheme === id
+                      ? 'bg-[#2a2214] border-[#f0c05e] text-[#fce8b2]'
+                      : 'bg-[#1a2029] border-white/10 text-[#cfc7b4]'
+                  }`}
+                >
+                  {MAP_THEMES[id].shortName}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-1.5">
@@ -938,6 +1005,7 @@ function GameAppShell() {
       <main className="w-full h-full">
         {screen === 'solo' && gameState.mode === 'world' && (
           <UnifiedEmpireView
+            key={`solo_world_${mapTheme}`}
             settlements={gameState.settlements}
             villages={gameState.villages}
             armies={gameState.armies}
@@ -948,6 +1016,7 @@ function GameAppShell() {
             population={gameState.population}
             populationCap={gameState.populationCap}
             qualityMode={qualityMode}
+            mapTheme={mapTheme}
             onSelectSettlement={(id) =>
               setGameState((p) => {
                 const target = p.settlements.find((s) => s.id === id);
@@ -980,8 +1049,10 @@ function GameAppShell() {
 
         {screen === 'solo' && gameState.mode === 'battle' && gameState.activeBattle && (
           <BattlefieldView
+            key={`solo_battle_${mapTheme}`}
             battle={gameState.activeBattle}
             qualityMode={qualityMode}
+            mapTheme={mapTheme}
             onBattleComplete={handleBattleComplete}
             onRetreatToWorld={() =>
               setGameState((p) => ({ ...p, mode: 'world', activeBattle: null }))
@@ -991,6 +1062,7 @@ function GameAppShell() {
 
         {screen === 'online' && mpRoom && !mpBattle && (
           <UnifiedEmpireView
+            key={`mp_world_${mapTheme}`}
             settlements={mpRoom.settlements}
             villages={mpRoom.villages}
             armies={mpRoom.armies}
@@ -1003,6 +1075,7 @@ function GameAppShell() {
             population={mpRoom.myPopulation}
             populationCap={mpRoom.myPopulationCap}
             qualityMode={qualityMode}
+            mapTheme={mapTheme}
             onSelectSettlement={(id) => {
               const target = mpRoom.settlements.find((s) => s.id === id);
               setMpSelectedSettlementId(id);
@@ -1029,8 +1102,10 @@ function GameAppShell() {
 
         {screen === 'online' && mpBattle && (
           <BattlefieldView
+            key={`mp_battle_${mapTheme}`}
             battle={mpBattle}
             qualityMode={qualityMode}
+            mapTheme={mapTheme}
             onBattleComplete={handleBattleComplete}
             onRetreatToWorld={() => multiplayerClient.clearActiveBattle()}
           />

@@ -20,6 +20,7 @@ import {
   GameMode,
   GameState,
   GovernorRole,
+  MapThemeId,
   PlacedBuilding,
   ResourceBundle,
   ResourceKey,
@@ -135,7 +136,7 @@ export function computeRealmPopulation(state: Pick<GameState, 'settlements' | 'a
   return { population: pop, populationCap: popCap, storageCap };
 }
 
-export function createInitialGameState(): GameState {
+export function createInitialGameState(mapTheme: MapThemeId = 'spring_valley'): GameState {
   const settlements = createInitialSettlements();
   const villages = INITIAL_VILLAGES.map((v) => ({ ...v }));
   const fog = computeFogGridFromEntities(settlements, villages, []);
@@ -158,6 +159,7 @@ export function createInitialGameState(): GameState {
     exploredCells: serializeFogGrid(fog),
     aiRaidTimerSec: 0,
     gameOutcome: null,
+    mapTheme,
   };
   const popInfo = computeRealmPopulation(base);
   base.population = popInfo.population;
@@ -176,6 +178,9 @@ export function loadSavedGameState(): GameState {
     }
     if (parsed.mode === 'battle' && !parsed.activeBattle) {
       parsed.mode = 'world';
+    }
+    if (!parsed.mapTheme) {
+      parsed.mapTheme = 'spring_valley';
     }
     if (!Array.isArray(parsed.exploredCells)) {
       const fog = computeFogGridFromEntities(

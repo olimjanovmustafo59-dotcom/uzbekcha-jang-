@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { MapThemeId } from '../game/types';
 
 export interface ProceduralTextureSet {
   grass: THREE.CanvasTexture;
@@ -21,6 +22,7 @@ export interface ProceduralTextureSet {
   waterNormal: THREE.CanvasTexture;
   contactShadow: THREE.CanvasTexture;
   softParticle: THREE.CanvasTexture;
+  snowFlake: THREE.CanvasTexture;
   skyClouds: THREE.CanvasTexture;
   dispose: () => void;
 }
@@ -96,9 +98,9 @@ function heightCanvasToNormalCanvas(
 
       const invLen = 1 / (Math.hypot(-dx, -dy, 1.0) || 1);
       const idx = (rowM + x) * 4;
-      out[idx] = ((-dx * invLen) * 0.5 + 0.5) * 255 + 0.5 | 0;
-      out[idx + 1] = ((-dy * invLen) * 0.5 + 0.5) * 255 + 0.5 | 0;
-      out[idx + 2] = ((invLen) * 0.5 + 0.5) * 255 + 0.5 | 0;
+      out[idx] = (((-dx * invLen) * 0.5 + 0.5) * 255 + 0.5) | 0;
+      out[idx + 1] = (((-dy * invLen) * 0.5 + 0.5) * 255 + 0.5) | 0;
+      out[idx + 2] = ((invLen * 0.5 + 0.5) * 255 + 0.5) | 0;
       out[idx + 3] = 255;
     }
   }
@@ -108,55 +110,139 @@ function heightCanvasToNormalCanvas(
 
 export function createProceduralTextures(
   renderer: THREE.WebGLRenderer,
+  mapTheme: MapThemeId = 'spring_valley',
 ): ProceduralTextureSet {
   const isCoarsePointer =
     typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches;
   const maxAniso = Math.min(isCoarsePointer ? 4 : 8, renderer.capabilities.getMaxAnisotropy());
 
-  // 1. Rich Multi-Tone Steppe Meadow Grass Texture
+  // 1. Biome-Specific Ground Albedo Texture
   const [gc, gctx] = makeCanvas(512);
-  gctx.fillStyle = '#536c37';
-  gctx.fillRect(0, 0, 512, 512);
-  // Soft organic soil & moss patches
-  for (let i = 0; i < 90; i++) {
-    const px = Math.random() * 512;
-    const py = Math.random() * 512;
-    const rad = 18 + Math.random() * 38;
-    const grad = gctx.createRadialGradient(px, py, 2, px, py, rad);
-    grad.addColorStop(
-      0,
-      i % 3 === 0 ? 'rgba(66, 92, 42, 0.22)' : i % 3 === 1 ? 'rgba(116, 114, 62, 0.16)' : 'rgba(90, 122, 54, 0.2)',
-    );
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-    gctx.fillStyle = grad;
-    gctx.beginPath();
-    gctx.arc(px, py, rad, 0, Math.PI * 2);
-    gctx.fill();
-  }
-  // Fine grass blades & dry steppe flecks
-  for (let i = 0; i < 7500; i++) {
-    const x = Math.random() * 512;
-    const y = Math.random() * 512;
-    const w = 1.0 + Math.random() * 2.2;
-    const h = 2.5 + Math.random() * 6.5;
-    const shade = Math.random();
-    if (shade < 0.34) gctx.fillStyle = 'rgba(52, 76, 32, 0.44)';
-    else if (shade < 0.72) gctx.fillStyle = 'rgba(108, 134, 64, 0.4)';
-    else if (shade < 0.92) gctx.fillStyle = 'rgba(142, 126, 74, 0.26)';
-    else gctx.fillStyle = 'rgba(210, 192, 112, 0.22)';
-    gctx.fillRect(x, y, w, h);
+  if (mapTheme === 'winter_newyear') {
+    gctx.fillStyle = '#dfe9f3';
+    gctx.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 110; i++) {
+      const px = Math.random() * 512;
+      const py = Math.random() * 512;
+      const rad = 20 + Math.random() * 44;
+      const grad = gctx.createRadialGradient(px, py, 2, px, py, rad);
+      grad.addColorStop(
+        0,
+        i % 3 === 0
+          ? 'rgba(176, 206, 232, 0.28)'
+          : i % 3 === 1
+            ? 'rgba(255, 255, 255, 0.34)'
+            : 'rgba(155, 184, 214, 0.22)',
+      );
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      gctx.fillStyle = grad;
+      gctx.beginPath();
+      gctx.arc(px, py, rad, 0, Math.PI * 2);
+      gctx.fill();
+    }
+    // Crisp frost crystals & wind-blown snow ripples
+    for (let i = 0; i < 5200; i++) {
+      const x = Math.random() * 512;
+      const y = Math.random() * 512;
+      const shade = Math.random();
+      gctx.fillStyle =
+        shade < 0.55
+          ? 'rgba(255, 255, 255, 0.52)'
+          : shade < 0.88
+            ? 'rgba(165, 194, 224, 0.28)'
+            : 'rgba(110, 145, 180, 0.16)';
+      gctx.fillRect(x, y, 2 + Math.random() * 3.5, 1.4 + Math.random() * 2);
+    }
+  } else if (mapTheme === 'golden_desert') {
+    gctx.fillStyle = '#c4965b';
+    gctx.fillRect(0, 0, 512, 512);
+    for (let y = 0; y < 512; y += 6) {
+      gctx.fillStyle = y % 12 === 0 ? 'rgba(235, 194, 134, 0.22)' : 'rgba(148, 96, 48, 0.16)';
+      gctx.fillRect(0, y, 512, 3);
+    }
+    for (let i = 0; i < 5200; i++) {
+      const x = Math.random() * 512;
+      const y = Math.random() * 512;
+      gctx.fillStyle =
+        Math.random() > 0.45 ? 'rgba(244, 210, 152, 0.28)' : 'rgba(132, 82, 42, 0.24)';
+      gctx.fillRect(x, y, 2 + Math.random() * 3, 1.5);
+    }
+  } else if (mapTheme === 'autumn_highlands') {
+    gctx.fillStyle = '#8b743c';
+    gctx.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 100; i++) {
+      const px = Math.random() * 512;
+      const py = Math.random() * 512;
+      const rad = 18 + Math.random() * 40;
+      const grad = gctx.createRadialGradient(px, py, 2, px, py, rad);
+      grad.addColorStop(
+        0,
+        i % 3 === 0 ? 'rgba(164, 92, 36, 0.24)' : 'rgba(116, 102, 48, 0.24)',
+      );
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      gctx.fillStyle = grad;
+      gctx.beginPath();
+      gctx.arc(px, py, rad, 0, Math.PI * 2);
+      gctx.fill();
+    }
+    for (let i = 0; i < 6500; i++) {
+      const x = Math.random() * 512;
+      const y = Math.random() * 512;
+      const s = Math.random();
+      gctx.fillStyle =
+        s < 0.36
+          ? 'rgba(198, 126, 46, 0.4)'
+          : s < 0.68
+            ? 'rgba(156, 62, 34, 0.34)'
+            : 'rgba(98, 86, 42, 0.36)';
+      gctx.fillRect(x, y, 1.5 + Math.random() * 2.5, 2 + Math.random() * 4);
+    }
+  } else {
+    gctx.fillStyle = '#536c37';
+    gctx.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 90; i++) {
+      const px = Math.random() * 512;
+      const py = Math.random() * 512;
+      const rad = 18 + Math.random() * 38;
+      const grad = gctx.createRadialGradient(px, py, 2, px, py, rad);
+      grad.addColorStop(
+        0,
+        i % 3 === 0
+          ? 'rgba(66, 92, 42, 0.22)'
+          : i % 3 === 1
+            ? 'rgba(116, 114, 62, 0.16)'
+            : 'rgba(90, 122, 54, 0.2)',
+      );
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      gctx.fillStyle = grad;
+      gctx.beginPath();
+      gctx.arc(px, py, rad, 0, Math.PI * 2);
+      gctx.fill();
+    }
+    for (let i = 0; i < 7500; i++) {
+      const x = Math.random() * 512;
+      const y = Math.random() * 512;
+      const w = 1.0 + Math.random() * 2.2;
+      const h = 2.5 + Math.random() * 6.5;
+      const shade = Math.random();
+      if (shade < 0.34) gctx.fillStyle = 'rgba(52, 76, 32, 0.44)';
+      else if (shade < 0.72) gctx.fillStyle = 'rgba(108, 134, 64, 0.4)';
+      else if (shade < 0.92) gctx.fillStyle = 'rgba(142, 126, 74, 0.26)';
+      else gctx.fillStyle = 'rgba(210, 192, 112, 0.22)';
+      gctx.fillRect(x, y, w, h);
+    }
   }
   const grass = configureTex(gc, maxAniso, 20, 20);
 
   // 2. Ashlar Castle Stone Masonry + Normal + Roughness
   const [sc, sctx] = makeCanvas(512);
-  sctx.fillStyle = '#403b34';
+  sctx.fillStyle = mapTheme === 'golden_desert' ? '#5e4630' : '#403b34';
   sctx.fillRect(0, 0, 512, 512);
   const [shc, shctx] = makeCanvas(256);
   shctx.fillStyle = '#282828';
   shctx.fillRect(0, 0, 256, 256);
   const [src, srctx] = makeCanvas(256);
-  srctx.fillStyle = '#f2f2f2'; // rough mortar
+  srctx.fillStyle = '#f2f2f2';
   srctx.fillRect(0, 0, 256, 256);
 
   const rows = 8;
@@ -170,10 +256,18 @@ export function createProceduralTextures(
       const by = r * rowH;
       const v = 116 + Math.floor(Math.random() * 34);
       const warm = Math.floor(Math.random() * 10);
-      sctx.fillStyle = `rgb(${v + 10 + warm}, ${v + 4 + warm * 0.5}, ${v - 7})`;
+      if (mapTheme === 'golden_desert') {
+        sctx.fillStyle = `rgb(${v + 36 + warm}, ${v + 16}, ${v - 16})`;
+      } else if (mapTheme === 'winter_newyear') {
+        sctx.fillStyle = `rgb(${v + 6}, ${v + 10}, ${v + 16})`;
+      } else {
+        sctx.fillStyle = `rgb(${v + 10 + warm}, ${v + 4 + warm * 0.5}, ${v - 7})`;
+      }
       sctx.fillRect(bx + 2, by + 2, 60, rowH - 4);
-      // Top bevel highlight & bottom shadow
-      sctx.fillStyle = 'rgba(255,248,232,0.18)';
+      sctx.fillStyle =
+        mapTheme === 'winter_newyear'
+          ? 'rgba(232,244,255,0.28)'
+          : 'rgba(255,248,232,0.18)';
       sctx.fillRect(bx + 2, by + 2, 60, 4);
       sctx.fillStyle = 'rgba(16,14,10,0.3)';
       sctx.fillRect(bx + 2, by + rowH - 6, 60, 4);
@@ -231,9 +325,9 @@ export function createProceduralTextures(
   const woodNormal = configureTex(heightCanvasToNormalCanvas(whc, 1.2), maxAniso, 1, 1, true);
   const woodRoughness = configureTex(wrc, maxAniso, 1, 1, true);
 
-  // 4. Overlapping Roof Shingle / Terracotta Tiles + Normal
+  // 4. Overlapping Roof Shingle / Terracotta Tiles + Normal (frosted in winter)
   const [rtc, rtctx] = makeCanvas(256);
-  rtctx.fillStyle = '#5a3228';
+  rtctx.fillStyle = mapTheme === 'winter_newyear' ? '#4f5d6b' : '#5a3228';
   rtctx.fillRect(0, 0, 256, 256);
   const [rthc, rthctx] = makeCanvas(256);
   rthctx.fillStyle = '#383838';
@@ -246,10 +340,16 @@ export function createProceduralTextures(
       const tx = c * 32 + off;
       const ty = r * tRowH;
       const v = 110 + Math.floor(Math.random() * 35);
-      rtctx.fillStyle = `rgb(${v + 28}, ${v - 18}, ${v - 32})`;
+      rtctx.fillStyle =
+        mapTheme === 'winter_newyear'
+          ? `rgb(${v + 48}, ${v + 56}, ${v + 68})`
+          : `rgb(${v + 28}, ${v - 18}, ${v - 32})`;
       rtctx.fillRect(tx + 1, ty + 1, 30, tRowH - 2);
-      rtctx.fillStyle = 'rgba(255, 220, 190, 0.14)';
-      rtctx.fillRect(tx + 1, ty + 1, 30, 3);
+      rtctx.fillStyle =
+        mapTheme === 'winter_newyear'
+          ? 'rgba(245, 252, 255, 0.45)'
+          : 'rgba(255, 220, 190, 0.14)';
+      rtctx.fillRect(tx + 1, ty + 1, 30, 4);
       rtctx.fillStyle = 'rgba(12, 6, 4, 0.35)';
       rtctx.fillRect(tx + 1, ty + tRowH - 4, 30, 3);
 
@@ -274,7 +374,6 @@ export function createProceduralTextures(
       const isAlt = (x + y) % 2 === 0;
       tmctx.fillStyle = isAlt ? '#1b8999' : '#135c73';
       tmctx.fillRect(px + 2, py + 2, 28, 28);
-      // Diamond gold/cobalt inlay
       tmctx.fillStyle = (x + y) % 4 === 0 ? '#d8a642' : '#25a7b8';
       tmctx.beginPath();
       tmctx.moveTo(px + 16, py + 5);
@@ -311,16 +410,23 @@ export function createProceduralTextures(
   const bark = configureTex(bc, maxAniso, 1, 2);
   const barkNormal = configureTex(heightCanvasToNormalCanvas(bhc, 1.3), maxAniso, 1, 2, true);
 
-  // 7. Irrigated Wheat Crop Rows
+  // 7. Irrigated Wheat Crop Rows (snow-dusted in winter)
   const [fc, fctx] = makeCanvas(256);
-  fctx.fillStyle = '#4c3821';
+  fctx.fillStyle = mapTheme === 'winter_newyear' ? '#7b7365' : '#4c3821';
   fctx.fillRect(0, 0, 256, 256);
   for (let r = 0; r < 16; r++) {
     const ry = r * 16;
-    fctx.fillStyle = '#9f8737';
+    fctx.fillStyle = mapTheme === 'winter_newyear' ? '#c5d2dd' : '#9f8737';
     fctx.fillRect(0, ry + 3, 256, 10);
     for (let x = 0; x < 256; x += 4) {
-      fctx.fillStyle = x % 8 === 0 ? '#d8bc58' : '#b99c42';
+      fctx.fillStyle =
+        mapTheme === 'winter_newyear'
+          ? x % 8 === 0
+            ? '#eef6ff'
+            : '#b7a872'
+          : x % 8 === 0
+            ? '#d8bc58'
+            : '#b99c42';
       fctx.fillRect(x, ry + 3 + (x % 3), 2.5, 9);
     }
   }
@@ -328,13 +434,12 @@ export function createProceduralTextures(
 
   // 8. Cobblestone / Packed Trade Road + Normal
   const [rc, rctx] = makeCanvas(256);
-  rctx.fillStyle = '#655640';
+  rctx.fillStyle = mapTheme === 'winter_newyear' ? '#7f8c9a' : '#655640';
   rctx.fillRect(0, 0, 256, 256);
   const [rhc, rhctx] = makeCanvas(256);
   rhctx.fillStyle = '#404040';
   rhctx.fillRect(0, 0, 256, 256);
-  // Subtle wheel ruts
-  rctx.fillStyle = 'rgba(54, 42, 28, 0.32)';
+  rctx.fillStyle = mapTheme === 'winter_newyear' ? 'rgba(218, 232, 246, 0.34)' : 'rgba(54, 42, 28, 0.32)';
   rctx.fillRect(58, 0, 24, 256);
   rctx.fillRect(174, 0, 24, 256);
   for (let i = 0; i < 950; i++) {
@@ -342,7 +447,10 @@ export function createProceduralTextures(
     const ry = Math.random() * 256;
     const rad = 2 + Math.random() * 3.8;
     const v = 92 + Math.floor(Math.random() * 38);
-    rctx.fillStyle = `rgb(${v + 15}, ${v + 5}, ${v - 10})`;
+    rctx.fillStyle =
+      mapTheme === 'winter_newyear'
+        ? `rgb(${v + 48}, ${v + 56}, ${v + 64})`
+        : `rgb(${v + 15}, ${v + 5}, ${v - 10})`;
     rctx.beginPath();
     rctx.arc(rx, ry, rad, 0, Math.PI * 2);
     rctx.fill();
@@ -354,9 +462,9 @@ export function createProceduralTextures(
   const road = configureTex(rc, maxAniso, 1, 12);
   const roadNormal = configureTex(heightCanvasToNormalCanvas(rhc, 0.9), maxAniso, 1, 12, true);
 
-  // 9. Sunlit River Water Surface + Smooth Wave Normal Map
+  // 9. Sunlit River Water / Frozen Glacial Ice Surface + Wave Normal Map
   const [vc, vctx] = makeCanvas(256);
-  vctx.fillStyle = '#20516a';
+  vctx.fillStyle = mapTheme === 'winter_newyear' ? '#6da9cc' : '#20516a';
   vctx.fillRect(0, 0, 256, 256);
   const [vhc, vhctx] = makeCanvas(256);
   vhctx.fillStyle = '#757575';
@@ -366,15 +474,32 @@ export function createProceduralTextures(
     const ry = Math.random() * 256;
     const rw = 14 + Math.random() * 34;
     const bright = Math.random() > 0.45;
-    vctx.fillStyle = bright ? 'rgba(142, 206, 232, 0.28)' : 'rgba(14, 38, 54, 0.32)';
+    if (mapTheme === 'winter_newyear') {
+      vctx.fillStyle = bright ? 'rgba(235, 248, 255, 0.42)' : 'rgba(54, 110, 152, 0.28)';
+    } else {
+      vctx.fillStyle = bright ? 'rgba(142, 206, 232, 0.28)' : 'rgba(14, 38, 54, 0.32)';
+    }
     vctx.fillRect(rx, ry, rw, 2.2);
     vhctx.fillStyle = bright ? 'rgba(215,215,215,0.42)' : 'rgba(46,46,46,0.42)';
     vhctx.fillRect(rx, ry, rw, 2.4);
   }
+  if (mapTheme === 'winter_newyear') {
+    // Crisp crystalline ice fracture lines
+    vctx.strokeStyle = 'rgba(245, 252, 255, 0.48)';
+    vctx.lineWidth = 1.2;
+    for (let i = 0; i < 24; i++) {
+      const sx = Math.random() * 256;
+      const sy = Math.random() * 256;
+      vctx.beginPath();
+      vctx.moveTo(sx, sy);
+      vctx.lineTo(sx + (Math.random() - 0.5) * 65, sy + (Math.random() - 0.5) * 65);
+      vctx.stroke();
+    }
+  }
   const water = configureTex(vc, maxAniso, 2, 20);
   const waterNormal = configureTex(heightCanvasToNormalCanvas(vhc, 1.35), maxAniso, 2, 20, true);
 
-  // 10. Soft Radial Contact Shadow Blob (grounding characters/structures)
+  // 10. Soft Radial Contact Shadow Blob
   const [csc, csctx] = makeCanvas(128);
   const csGrad = csctx.createRadialGradient(64, 64, 6, 64, 64, 62);
   csGrad.addColorStop(0, 'rgba(8, 10, 12, 0.62)');
@@ -384,7 +509,7 @@ export function createProceduralTextures(
   csctx.fillRect(0, 0, 128, 128);
   const contactShadow = configureTex(csc, 1, 1, 1, false, true);
 
-  // 11. Soft Particle Puff (smoke, dust plumes, warm fire halo)
+  // 11. Soft Particle Puff
   const [pc, pctx] = makeCanvas(128);
   const pGrad = pctx.createRadialGradient(64, 64, 4, 64, 64, 60);
   pGrad.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
@@ -394,7 +519,17 @@ export function createProceduralTextures(
   pctx.fillRect(0, 0, 128, 128);
   const softParticle = configureTex(pc, 1, 1, 1, false, true);
 
-  // 12. Soft Stratified Cirrus / Cumulus Sky Clouds
+  // 12. Crisp Glowing Snow/Sparkle Sprite for Weather & Fireworks
+  const [sfc, sfctx] = makeCanvas(64);
+  const sfGrad = sfctx.createRadialGradient(32, 32, 1, 32, 32, 30);
+  sfGrad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+  sfGrad.addColorStop(0.35, 'rgba(235, 248, 255, 0.75)');
+  sfGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  sfctx.fillStyle = sfGrad;
+  sfctx.fillRect(0, 0, 64, 64);
+  const snowFlake = configureTex(sfc, 1, 1, 1, false, true);
+
+  // 13. Soft Stratified Cirrus / Cumulus Sky Clouds
   const [clc, clctx] = makeCanvas(512);
   clctx.clearRect(0, 0, 512, 512);
   for (let i = 0; i < 65; i++) {
@@ -438,6 +573,7 @@ export function createProceduralTextures(
     waterNormal,
     contactShadow,
     softParticle,
+    snowFlake,
     skyClouds,
   ];
 
@@ -462,6 +598,7 @@ export function createProceduralTextures(
     waterNormal,
     contactShadow,
     softParticle,
+    snowFlake,
     skyClouds,
     dispose: () => {
       all.forEach((t) => t.dispose());

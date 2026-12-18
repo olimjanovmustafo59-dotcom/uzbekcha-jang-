@@ -1,5 +1,11 @@
 export type GameMode = 'world' | 'battle';
 
+export type MapThemeId =
+  | 'spring_valley'
+  | 'winter_newyear'
+  | 'golden_desert'
+  | 'autumn_highlands';
+
 export type ResourceKey = 'food' | 'wood' | 'stone' | 'iron' | 'gold' | 'weapons';
 
 export type ResourceBundle = Record<ResourceKey, number>;
@@ -203,4 +209,5 @@ export interface GameState {
   exploredCells?: number[];
   aiRaidTimerSec?: number;
   gameOutcome?: 'victory' | 'defeat' | null;
+  mapTheme?: MapThemeId;
 }

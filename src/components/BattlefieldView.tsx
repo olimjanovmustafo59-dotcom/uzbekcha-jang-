@@ -9,9 +9,11 @@ import {
   BattleResultSummary,
   DefensePlan,
   FormationSlot,
+  MapThemeId,
   UnitOrder,
   UnitType,
 } from '../game/types';
+import { resolveMapTheme } from '../game/maps';
 import { tacticalAudio } from '../game/audio';
 import {
   GraphicsQuality,
@@ -21,7 +23,9 @@ import {
 import { createProceduralTextures } from '../three/textures';
 import {
   ArticulatedSoldierRefs,
+  buildFestiveNewYearTree,
   buildSoldierModel,
+  buildStreetLantern,
   buildStructureMesh,
   createMaterialBank,
   createRockPrototype,
@@ -42,6 +46,7 @@ import {
 interface BattlefieldViewProps {
   battle: ActiveBattleContext;
   qualityMode: GraphicsQuality;
+  mapTheme?: MapThemeId;
   onBattleComplete: (result: BattleResultSummary) => void;
   onRetreatToWorld: () => void;
 }
@@ -317,6 +322,8 @@ interface SimSoldier {
   kbZ: number;
   kbY: number;
   posYOffset: number;
+  deathRollDir: number;
+  stepDustAccum: number;
 }
 
 interface SimStructure {
@@ -392,6 +399,7 @@ interface ShockwaveRing {
 export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
   battle,
   qualityMode,
+  mapTheme = 'spring_valley',
   onBattleComplete,
   onRetreatToWorld,
 }) => {
@@ -499,13 +507,16 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       : battleRef.current.playerBannerColor || '#c99432';
     const oppArmyColor = battleRef.current.enemyBannerColor;
 
+    const theme = resolveMapTheme(mapTheme);
+
     const rig = createThreeStudioRig(container, {
-      skyColor: 0xa6bccd,
+      skyColor: theme.skyColor,
       fogNear: 95,
       fogFar: 250,
       shadowBounds: 78,
       cameraFar: 520,
       quality: qualityRef.current,
+      mapTheme: theme.id,
     });
     const { renderer, scene, camera, isSoftwareGl } = rig;
 
@@ -531,11 +542,11 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
     controls.maxDistance = 135;
     controls.target.set(0, 1.5, defenderMode ? -4 : 6);
 
-    const textures = createProceduralTextures(renderer);
+    const textures = createProceduralTextures(renderer, theme.id);
     const mats = createMaterialBank(textures);
 
     // Subtle Warm Gate Torchlight for siege atmosphere
-    const gateTorchLight = new THREE.PointLight(0xff9b3d, 10, 26, 1.8);
+    const gateTorchLight = new THREE.PointLight(0xff9b3d, theme.snowyRoofs ? 13 : 10, 28, 1.7);
     gateTorchLight.position.set(0, 5.2, -16);
     scene.add(gateTorchLight);
 
@@ -546,13 +557,13 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
     const terrainMat = new THREE.MeshStandardMaterial({
       map: textures.grass,
       vertexColors: true,
-      roughness: 0.94,
+      roughness: theme.snowyRoofs ? 0.88 : 0.94,
       metalness: 0.0,
     });
-    const cMeadow = new THREE.Color(0x9fb27d);
-    const cArenaDirt = new THREE.Color(0xb6a47e);
-    const cSlope = new THREE.Color(0x888169);
-    const cHillRock = new THREE.Color(0x736f67);
+    const cMeadow = new THREE.Color(theme.bfMeadow);
+    const cArenaDirt = new THREE.Color(theme.bfDirt);
+    const cSlope = new THREE.Color(theme.bfSlope);
+    const cHillRock = new THREE.Color(theme.bfRock);
     const tmpTerraCol = new THREE.Color();
 
     interface BfTerrainChunk {
@@ -628,8 +639,8 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
     scene.add(roadMesh);
 
     // Perimeter Multi-Tier Conifer Forests & Natural Boulders (frustum-culled quadrants)
-    const treeProto = createTreePrototypes(textures);
-    const rockProto = createRockPrototype(textures);
+    const treeProto = createTreePrototypes(textures, theme.snowyFoliage);
+    const rockProto = createRockPrototype(textures, theme.bfRock);
     const treeQuads: Array<Array<[number, number, number]>> = [[], [], [], []];
     for (let i = 0; i < 110; i++) {
       const ang = (i * 2.39996) % (Math.PI * 2);
@@ -645,6 +656,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
     interface BfForestChunk {
       tInst: THREE.InstancedMesh;
       cInst: THREE.InstancedMesh;
+      sInst: THREE.InstancedMesh | null;
       sphere: THREE.Sphere;
     }
     const bfForestChunks: BfForestChunk[] = [];
@@ -653,11 +665,20 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       if (list.length === 0) continue;
       const tInst = new THREE.InstancedMesh(treeProto.trunkGeo, treeProto.trunkMat, list.length);
       const cInst = new THREE.InstancedMesh(treeProto.foliageGeo, treeProto.foliageMat, list.length);
+      const sInst =
+        treeProto.snowCapGeo && treeProto.snowCapMat
+          ? new THREE.InstancedMesh(treeProto.snowCapGeo, treeProto.snowCapMat, list.length)
+          : null;
       tInst.castShadow = !isSoftwareGl;
       cInst.castShadow = !isSoftwareGl;
       cInst.receiveShadow = true;
       tInst.matrixAutoUpdate = false;
       cInst.matrixAutoUpdate = false;
+      if (sInst) {
+        sInst.castShadow = false;
+        sInst.receiveShadow = true;
+        sInst.matrixAutoUpdate = false;
+      }
       list.forEach(([tx, tz, sc], idx) => {
         dummy.position.set(tx, battlefieldGroundHeight(tx, tz), tz);
         dummy.rotation.y = (q * 50 + idx) * 0.7;
@@ -665,7 +686,13 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         dummy.updateMatrix();
         tInst.setMatrixAt(idx, dummy.matrix);
         cInst.setMatrixAt(idx, dummy.matrix);
-        tint.setHSL(0.28 + (idx % 4) * 0.015, 0.36, 0.27 + (idx % 3) * 0.04);
+        if (sInst) sInst.setMatrixAt(idx, dummy.matrix);
+        const hue = theme.treeHues[idx % theme.treeHues.length];
+        tint.setHSL(
+          hue,
+          theme.treeSaturation,
+          theme.treeLightnessBase + (idx % 3) * 0.04,
+        );
         cInst.setColorAt(idx, tint);
       });
       tInst.instanceMatrix.needsUpdate = true;
@@ -676,9 +703,16 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       tInst.updateMatrix();
       cInst.updateMatrix();
       scene.add(tInst, cInst);
+      if (sInst) {
+        sInst.instanceMatrix.needsUpdate = true;
+        sInst.computeBoundingSphere();
+        sInst.updateMatrix();
+        scene.add(sInst);
+      }
       bfForestChunks.push({
         tInst,
         cInst,
+        sInst,
         sphere: cInst.boundingSphere ? cInst.boundingSphere.clone() : new THREE.Sphere(),
       });
     }
@@ -720,7 +754,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         b.level,
         fortressColor,
         mats,
-        { damaged: b.damaged, destroyed: b.destroyed },
+        { damaged: b.damaged, destroyed: b.destroyed, winterSnow: theme.snowyRoofs },
       );
       mesh.position.set(bx, battlefieldGroundHeight(bx, bz), bz);
       mesh.rotation.y = b.rotation;
@@ -749,6 +783,22 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
           initiallyDamaged: b.damaged,
           mesh,
         });
+      }
+    }
+
+    if (theme.snowyRoofs) {
+      for (const tx of [-9.5, 9.5]) {
+        const tz = -23.5;
+        const archa = buildFestiveNewYearTree(mats, 0.95);
+        archa.position.set(tx, battlefieldGroundHeight(tx, tz), tz);
+        castleGroup.add(archa);
+      }
+      for (const lx of [-3.9, 3.9]) {
+        const lz = -14.2;
+        const lantern = buildStreetLantern(mats);
+        lantern.position.set(lx, battlefieldGroundHeight(lx, lz), lz);
+        if (lx > 0) lantern.rotation.y = Math.PI;
+        castleGroup.add(lantern);
       }
     }
 
@@ -876,7 +926,9 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
           const wx = cfg.x + lx * cosF + lz * sinF;
           const wz = cfg.z - lx * sinF + lz * cosF;
 
-          const refs = buildSoldierModel(cfg.unitType, color, mats, 1.0);
+          const refs = buildSoldierModel(cfg.unitType, color, mats, 1.0, {
+            winterFur: theme.winterFurSoldiers,
+          });
           const gy = battlefieldGroundHeight(wx, wz);
           refs.root.position.set(wx, gy, wz);
           refs.root.rotation.y = cfg.facing;
@@ -910,6 +962,8 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
             kbZ: 0,
             kbY: 0,
             posYOffset: 0,
+            deathRollDir: Math.random() < 0.5 ? -1 : 1,
+            stepDustAccum: Math.random() * 0.4,
           });
         }
 
@@ -949,7 +1003,9 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
             const st = towerPositions[i % Math.max(1, towerPositions.length)];
             const wx = st ? st.x + ((i % 2) - 0.5) * 1.4 : (i - 3) * 3;
             const wz = st ? st.z : -13;
-            const refs = buildSoldierModel('archer', oppArmyColor, mats, 1.0);
+            const refs = buildSoldierModel('archer', oppArmyColor, mats, 1.0, {
+              winterFur: theme.winterFurSoldiers,
+            });
             const wallY = st?.type === 'tower' ? 6.2 : 3.9;
             refs.root.position.set(wx, wallY, wz);
             refs.root.rotation.y = Math.PI;
@@ -983,6 +1039,8 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
               kbZ: 0,
               kbY: 0,
               posYOffset: 0,
+              deathRollDir: Math.random() < 0.5 ? -1 : 1,
+              stepDustAccum: 0,
             });
           }
           if (courtyardArchers > 0) {
@@ -1604,7 +1662,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         1,
         fortressColor,
         mats,
-        { destroyed: true },
+        { destroyed: true, winterSnow: theme.snowyRoofs },
       );
       ruined.position.copy(st.mesh.position);
       ruined.rotation.copy(st.mesh.rotation);
@@ -1612,7 +1670,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       castleGroup.add(ruined);
       st.mesh = ruined;
       const baseY = battlefieldGroundHeight(st.x, st.z);
-      spawnDebrisBurst(st.x, baseY + 2.2, st.z, 22, true, true);
+      spawnDebrisBurst(st.x, baseY + 2.2, st.z, 24, true, true);
       for (let p = 0; p < 5; p++) {
         spawnSmokePuff(
           st.x + (Math.random() - 0.5) * 3.0,
@@ -1626,6 +1684,25 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
           2.2,
         );
       }
+      // Structural shockwave & blast impulse knocking back nearby ground troops
+      const blastRadius = st.radius + 5.8;
+      const blastList = [playerSoldiers, enemySoldiers];
+      for (const sideArr of blastList) {
+        for (let si = 0; si < sideArr.length; si++) {
+          const sol = sideArr[si];
+          if (!sol.alive || sol.onWall) continue;
+          const bdx = sol.x - st.x;
+          const bdz = sol.z - st.z;
+          const bd = Math.hypot(bdx, bdz);
+          if (bd > 0.05 && bd < blastRadius) {
+            const f = 1 - bd / blastRadius;
+            sol.kbX += (bdx / bd) * 7.8 * f;
+            sol.kbZ += (bdz / bd) * 7.8 * f;
+            sol.kbY = Math.max(sol.kbY, 3.4 * f);
+            sol.hitRecoil = 1.0;
+          }
+        }
+      }
       cameraShake = Math.min(0.85, cameraShake + 0.55);
       tacticalAudio.playCollapse();
     };
@@ -1638,7 +1715,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         st.level,
         fortressColor,
         mats,
-        { damaged: true },
+        { damaged: true, winterSnow: theme.snowyRoofs },
       );
       cracked.position.copy(st.mesh.position);
       cracked.rotation.copy(st.mesh.rotation);
@@ -1858,11 +1935,19 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
 
             if (!s.alive) {
               if (s.fallProgress < 1) {
-                s.fallProgress = Math.min(1, s.fallProgress + dt * 3.2);
+                s.fallProgress = Math.min(1, s.fallProgress + dt * 3.4);
+                // Directional ragdoll knockback tumble + terrain settle
+                s.x += s.kbX * dt * 0.65;
+                s.z += s.kbZ * dt * 0.65;
+                s.kbX *= Math.exp(-5 * dt);
+                s.kbZ *= Math.exp(-5 * dt);
                 s.refs.root.rotation.x = s.fallProgress * (Math.PI / 2);
-                s.refs.root.position.y = Math.max(
-                  battlefieldGroundHeight(s.x, s.z) + 0.12,
-                  s.refs.root.position.y - dt * 1.4,
+                s.refs.root.rotation.z = s.deathRollDir * s.fallProgress * 0.42;
+                const fallGroundY = battlefieldGroundHeight(s.x, s.z) + 0.14;
+                s.refs.root.position.set(
+                  s.x,
+                  Math.max(fallGroundY, s.refs.root.position.y - dt * 1.6),
+                  s.z,
                 );
               }
               continue;
@@ -1940,7 +2025,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
             }
 
             if (s.onWall) {
-              if (nearestOpp && nearestOppDist <= uDef.range + 4) {
+              if (nearestOpp && nearestOppDist <= uDef.range + 6) {
                 s.facing = Math.atan2(-(nearestOpp.x - s.x), -(nearestOpp.z - s.z));
                 s.refs.root.rotation.y = s.facing;
                 if (s.attackCooldown <= 0) {
@@ -1949,14 +2034,15 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                     (defPlan.arrowVolleys ? 0.82 : 1.0);
                   s.attackCooldown = (1.6 + Math.random() * 0.45) * volleyMult;
                   s.attackAnim = 1.0;
+                  // High-ground wall vantage bonus (+18% damage & tight spread)
                   spawnProjectile(
                     s.x,
                     (s.wallY || 4) + 1.5,
                     s.z,
-                    nearestOpp.x + (Math.random() - 0.5) * 1.4,
+                    nearestOpp.x + (Math.random() - 0.5) * 1.05,
                     battlefieldGroundHeight(nearestOpp.x, nearestOpp.z) + 1.0,
-                    nearestOpp.z + (Math.random() - 0.5) * 1.4,
-                    uDef.attack * (defPlan.arrowVolleys ? 1.1 : 0.85),
+                    nearestOpp.z + (Math.random() - 0.5) * 1.05,
+                    uDef.attack * 1.18 * (defPlan.arrowVolleys ? 1.12 : 0.9),
                     false,
                     isPlayerControlled ? 'enemy' : 'player',
                   );
@@ -2074,6 +2160,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                     s.unitType === 'catapult'
                       ? uDef.siegeDamage * 0.65
                       : uDef.attack * (isCastleDefenderSide && defPlan.arrowVolleys ? 1.2 : 1.0);
+                  const highGroundBonus = battlefieldGroundHeight(s.x, s.z) > 1.4 ? 1.12 : 1.0;
                   spawnProjectile(
                     s.x,
                     battlefieldGroundHeight(s.x, s.z) + (s.unitType === 'catapult' ? 2.4 : 1.45),
@@ -2081,7 +2168,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                     nearestOpp.x + (Math.random() - 0.5) * 1.1,
                     battlefieldGroundHeight(nearestOpp.x, nearestOpp.z) + 0.9,
                     nearestOpp.z + (Math.random() - 0.5) * 1.1,
-                    arrowDmg,
+                    arrowDmg * highGroundBonus,
                     s.unitType === 'catapult',
                     isPlayerControlled ? 'enemy' : 'player',
                   );
@@ -2095,7 +2182,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                   }
                   let dmg = uDef.attack;
                   if (s.unitType === 'spearman' && nearestOpp.unitType === 'cavalry') {
-                    dmg *= 1.6;
+                    dmg *= 1.65;
                   }
                   const oppOrder = battalionOrders.get(nearestOpp.battalionId)?.order;
                   const oppIsDefender =
@@ -2127,21 +2214,53 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                     }
                   }
 
-                  // Kinetic momentum impulse on melee impact (heavier for charging cavalry & heavy infantry)
+                  // Kinetic momentum impulse & Spearman anti-cavalry brace deflection
                   if (!nearestOpp.onWall) {
                     const kdx = nearestOpp.x - s.x;
                     const kdz = nearestOpp.z - s.z;
                     const kLen = Math.max(0.1, Math.hypot(kdx, kdz));
                     if (s.unitType === 'cavalry') {
-                      const impulse = 5.0 + s.chargeMomentum * 4.5;
-                      nearestOpp.kbX += (kdx / kLen) * impulse;
-                      nearestOpp.kbZ += (kdz / kLen) * impulse;
-                      nearestOpp.kbY = Math.max(nearestOpp.kbY, 2.2 + s.chargeMomentum * 1.4);
-                      if (s.chargeMomentum > 0.45 && soundCooldown <= 0) {
-                        tacticalAudio.playCavalryCharge();
-                        soundCooldown = 0.2;
+                      if (
+                        nearestOpp.unitType === 'spearman' &&
+                        (oppOrder === 'defend' || oppOrder === 'hold') &&
+                        s.chargeMomentum > 0.4
+                      ) {
+                        // Braced Spearman stops cavalry charge and rebounds horse
+                        s.kbX -= (kdx / kLen) * 3.8;
+                        s.kbZ -= (kdz / kLen) * 3.8;
+                        s.hitRecoil = 1.0;
+                        s.chargeMomentum = 0;
+                        spawnDebrisBurst(
+                          (s.x + nearestOpp.x) * 0.5,
+                          battlefieldGroundHeight(nearestOpp.x, nearestOpp.z) + 1.2,
+                          (s.z + nearestOpp.z) * 0.5,
+                          4,
+                          false,
+                        );
+                      } else {
+                        const impulse = 5.0 + s.chargeMomentum * 4.5;
+                        nearestOpp.kbX += (kdx / kLen) * impulse;
+                        nearestOpp.kbZ += (kdz / kLen) * impulse;
+                        nearestOpp.kbY = Math.max(nearestOpp.kbY, 2.2 + s.chargeMomentum * 1.4);
+                        if (s.chargeMomentum > 0.55) {
+                          spawnSmokePuff(
+                            nearestOpp.x,
+                            battlefieldGroundHeight(nearestOpp.x, nearestOpp.z) + 0.35,
+                            nearestOpp.z,
+                            theme.stepSprayColor,
+                            0.55,
+                            1.85,
+                            0.42,
+                            0.9,
+                            0.55,
+                          );
+                        }
+                        if (s.chargeMomentum > 0.45 && soundCooldown <= 0) {
+                          tacticalAudio.playCavalryCharge();
+                          soundCooldown = 0.2;
+                        }
+                        s.chargeMomentum *= 0.35;
                       }
-                      s.chargeMomentum *= 0.35;
                     } else if (s.unitType === 'heavy_infantry') {
                       nearestOpp.kbX += (kdx / kLen) * 2.4;
                       nearestOpp.kbZ += (kdz / kLen) * 2.4;
@@ -2221,17 +2340,19 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                 const moveMag = Math.hypot(s.vx, s.vz);
                 s.stridePhase += dt * moveMag * 3.1;
                 s.wheelAngle += moveMag * dt * 2.2;
-                if (s.unitType === 'cavalry' && Math.random() < dt * 2.4) {
+                s.stepDustAccum += dt * (s.unitType === 'cavalry' ? 2.4 : 0.75);
+                if (s.stepDustAccum >= 0.42 && moveMag > 2.2) {
+                  s.stepDustAccum = 0;
                   spawnSmokePuff(
                     s.x,
-                    battlefieldGroundHeight(s.x, s.z) + 0.22,
+                    battlefieldGroundHeight(s.x, s.z) + 0.18,
                     s.z,
-                    0xb8ab90,
-                    0.35,
-                    1.15,
-                    0.28,
-                    0.7,
-                    0.55,
+                    theme.stepSprayColor,
+                    s.unitType === 'cavalry' ? 0.36 : 0.22,
+                    s.unitType === 'cavalry' ? 1.18 : 0.72,
+                    s.unitType === 'cavalry' ? 0.3 : 0.18,
+                    0.65,
+                    0.5,
                   );
                 }
               }
@@ -2355,10 +2476,14 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         updateArmySide(playerSoldiers, enemySoldiers, true);
         updateArmySide(enemySoldiers, playerSoldiers, false);
 
-        // Update Flying Arrows & Ballistic Catapult Boulders with Smoke Trails & True Collision Physics
+        // Update Flying Arrows & Ballistic Catapult Boulders with Wind Drift, Smoke Trails & True Collision Physics
+        const windCrossX = Math.sin(elapsed * 0.75) * 1.15;
         for (let i = projectiles.length - 1; i >= 0; i--) {
           const p = projectiles[i];
           p.age += dt;
+          if (!p.isBoulder) {
+            p.vx += windCrossX * dt;
+          }
           p.vy -= p.gravity * dt;
           p.x += p.vx * dt;
           p.y += p.vy * dt;
@@ -2455,6 +2580,19 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
                   const shieldBlock = s.unitType === 'shield_warrior' ? 0.45 : 1.0;
                   s.hp -= p.damage * shieldBlock;
                   s.hitRecoil = 0.7;
+                  if (s.unitType === 'shield_warrior') {
+                    spawnDebrisBurst(
+                      s.x,
+                      battlefieldGroundHeight(s.x, s.z) + 1.25,
+                      s.z,
+                      3,
+                      false,
+                    );
+                    if (soundCooldown <= 0) {
+                      tacticalAudio.playShieldBlock();
+                      soundCooldown = 0.14;
+                    }
+                  }
                   if (s.hp <= 0) s.alive = false;
                   hitSoldier = true;
                   break;
@@ -2596,6 +2734,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         const vis = _bfFrustum.intersectsSphere(bfForestChunks[i].sphere);
         bfForestChunks[i].tInst.visible = vis;
         bfForestChunks[i].cInst.visible = vis;
+        if (bfForestChunks[i].sInst) bfForestChunks[i].sInst!.visible = vis;
       }
       for (let i = 0; i < playerSoldiers.length; i++) {
         const s = playerSoldiers[i];
@@ -2613,8 +2752,8 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
         st.mesh.visible = _bfFrustum.intersectsSphere(_structSphere);
       }
 
-      gateTorchLight.intensity = 9.5 + Math.sin(elapsed * 9.5) * 2.0 + Math.cos(elapsed * 17.3) * 0.8;
-      rig.updateSky(dt);
+      gateTorchLight.intensity = (theme.snowyRoofs ? 12.5 : 9.5) + Math.sin(elapsed * 9.5) * 2.0 + Math.cos(elapsed * 17.3) * 0.8;
+      rig.updateSky(dt, controls.target.x, controls.target.z);
       const sunMoved = rig.updateSunTarget(controls.target.x, controls.target.z);
       // Pace shadows smartly: static during deploy unless panning, every frame (or half-rate if adaptive low FPS) during fight
       if (phaseRef.current === 'fighting') {
@@ -2742,8 +2881,10 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       smokePoolSlots.forEach((sp) => sp.mat.dispose());
       treeProto.trunkGeo.dispose();
       treeProto.foliageGeo.dispose();
+      treeProto.snowCapGeo?.dispose();
       treeProto.trunkMat.dispose();
       treeProto.foliageMat.dispose();
+      treeProto.snowCapMat?.dispose();
       rockProto.rockGeo.dispose();
       rockProto.rockMat.dispose();
       selRingGeo.dispose();
@@ -2753,7 +2894,7 @@ export const BattlefieldView: React.FC<BattlefieldViewProps> = ({
       rig.dispose();
       sceneBridgeRef.current = null;
     };
-  }, []);
+  }, [mapTheme]);
 
   useEffect(() => {
     if (phase === 'deploy') {

@@ -1,13 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import {
   Check,
+  Compass,
   Copy,
   Crown,
   ExternalLink,
+  Leaf,
   LogOut,
   Play,
   Send,
   Shield,
+  Snowflake,
+  Sun,
   Swords,
   Users,
   Wifi,
@@ -18,6 +22,8 @@ import {
   getTelegramBotInviteUrl,
   shareRoomViaTelegram,
 } from '../game/telegram';
+import { MAP_THEMES, MAP_THEME_ORDER } from '../game/maps';
+import type { MapThemeId } from '../game/types';
 import type { RoomPublicState } from '../game/multiplayerTypes';
 
 interface LobbyScreenProps {
@@ -29,6 +35,8 @@ interface LobbyScreenProps {
   connecting: boolean;
   error: string | null;
   hasSavedSolo: boolean;
+  mapTheme: MapThemeId;
+  onChangeMapTheme: (theme: MapThemeId) => void;
   onCreateRoom: (playerName: string) => void;
   onJoinRoom: (roomCode: string, playerName: string) => void;
   onToggleReady: (ready: boolean) => void;
@@ -49,6 +57,8 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
   connecting,
   error,
   hasSavedSolo,
+  mapTheme,
+  onChangeMapTheme,
   onCreateRoom,
   onJoinRoom,
   onToggleReady,
@@ -150,6 +160,61 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
             </button>
           </div>
         )}
+
+        {/* Map / Season Atmosphere Selector (4 Studio Biomes including Winter New Year) */}
+        <div className="bg-[#121721]/95 border border-[#b49256]/40 rounded-2xl p-3.5 sm:p-4 shadow-xl">
+          <div className="flex items-center justify-between gap-2 mb-2.5">
+            <div className="flex items-center gap-2 text-xs font-bold text-[#f4ede0]">
+              <Compass className="w-4 h-4 text-[#e0b259]" />
+              <span>Xarita va Atmosferani Tanlang</span>
+            </div>
+            <span className="text-[11px] text-[#a8a08e]">
+              {MAP_THEMES[mapTheme].name}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {MAP_THEME_ORDER.map((id) => {
+              const t = MAP_THEMES[id];
+              const active = mapTheme === id;
+              const Icon =
+                id === 'winter_newyear'
+                  ? Snowflake
+                  : id === 'golden_desert'
+                    ? Sun
+                    : id === 'autumn_highlands'
+                      ? Leaf
+                      : Compass;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => onChangeMapTheme(id)}
+                  className={`text-left rounded-xl p-2.5 border transition-all flex flex-col gap-1.5 ${
+                    active
+                      ? 'bg-[#1a2434] border-[#f0c05e] shadow-lg ring-1 ring-[#f0c05e]/45'
+                      : 'bg-[#151b26] border-white/10 hover:border-white/30'
+                  }`}
+                >
+                  <div
+                    className="h-9 w-full rounded-lg flex items-center justify-between px-2 border border-white/15"
+                    style={{ background: t.previewGradient }}
+                  >
+                    <Icon className="w-4 h-4 text-white drop-shadow" />
+                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-black/45 text-white whitespace-nowrap">
+                      {t.badgeText}
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-bold text-[#f4ede0] truncate">
+                    {t.shortName}
+                  </div>
+                  <div className="text-[10px] text-[#a59d8c] leading-tight line-clamp-2">
+                    {t.subtitle}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         {/* Waiting Room View (once joined/created an Online room) */}
         {roomState ? (

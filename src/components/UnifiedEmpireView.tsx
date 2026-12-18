@@ -28,6 +28,7 @@ import {
   DefensePosture,
   DefenseTargetPriority,
   GovernorRole,
+  MapThemeId,
   MapVillage,
   MarchingArmy,
   ResourceBundle,
@@ -35,6 +36,7 @@ import {
   Settlement,
   UnitType,
 } from '../game/types';
+import { resolveMapTheme } from '../game/maps';
 import {
   ROAD_SEGMENTS,
   WORLD_BRIDGES,
@@ -53,7 +55,9 @@ import {
 } from '../three/engine';
 import { createProceduralTextures } from '../three/textures';
 import {
+  buildFestiveNewYearTree,
   buildSoldierModel,
+  buildStreetLantern,
   buildStructureMesh,
   createMaterialBank,
   createRockPrototype,
@@ -92,6 +96,7 @@ interface UnifiedEmpireViewProps {
   population: number;
   populationCap: number;
   qualityMode: GraphicsQuality;
+  mapTheme?: MapThemeId;
   onSelectSettlement: (id: string) => void;
   onSelectVillage: (id: string | null) => void;
   onConstructBuilding: (
@@ -190,6 +195,7 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
   population,
   populationCap,
   qualityMode,
+  mapTheme = 'spring_valley',
   onSelectSettlement,
   onSelectVillage,
   onConstructBuilding,
@@ -328,13 +334,16 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
     const container = mountRef.current;
     if (!container) return;
 
+    const theme = resolveMapTheme(mapTheme);
+
     const rig = createThreeStudioRig(container, {
-      skyColor: 0x9ab4ca,
+      skyColor: theme.skyColor,
       fogNear: 115,
       fogFar: 290,
       shadowBounds: 120,
       cameraFar: 620,
       quality: qualityRef.current,
+      mapTheme: theme.id,
     });
     const { renderer, scene, camera, isSoftwareGl } = rig;
 
@@ -360,7 +369,7 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
     controls.maxDistance = 195;
     controls.target.set(initX, worldTerrainHeight(initX, initZ) + 1.0, initZ);
 
-    const textures = createProceduralTextures(renderer);
+    const textures = createProceduralTextures(renderer, theme.id);
     const mats = createMaterialBank(textures);
 
     // 1. GTA-Style 4x4 Frustum-Culled Terrain Chunks
@@ -370,15 +379,15 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
     const terrainMat = new THREE.MeshStandardMaterial({
       map: textures.grass,
       vertexColors: true,
-      roughness: 0.94,
+      roughness: theme.snowyRoofs ? 0.88 : 0.94,
       metalness: 0.0,
     });
-    const cPlains = new THREE.Color(0x556c38);
-    const cLush = new THREE.Color(0x425b2b);
-    const cHill = new THREE.Color(0x6e6a4b);
-    const cRock = new THREE.Color(0x6c6862);
-    const cSnow = new THREE.Color(0xe6eaee);
-    const cSand = new THREE.Color(0x7c7054);
+    const cPlains = new THREE.Color(theme.groundPlains);
+    const cLush = new THREE.Color(theme.groundLush);
+    const cHill = new THREE.Color(theme.groundHill);
+    const cRock = new THREE.Color(theme.groundRock);
+    const cSnow = new THREE.Color(theme.groundSnow);
+    const cSand = new THREE.Color(theme.groundSand);
     const tmpCol = new THREE.Color();
 
     interface TerrainChunkEntry {
@@ -435,18 +444,20 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
       }
     }
 
-    // 2. Winding River & Tributary with animated GLSL wave displacement + ripple glints
+    // 2. Winding River & Tributary (or Frozen Glacial Ice in Winter)
     const riverMat = new THREE.MeshStandardMaterial({
       map: textures.water,
       normalMap: textures.waterNormal,
       normalScale: new THREE.Vector2(0.65, 0.65),
-      color: 0x357491,
-      roughness: 0.12,
-      metalness: 0.28,
-      transparent: true,
-      opacity: 0.92,
+      color: theme.riverTint,
+      roughness: theme.riverRoughness,
+      metalness: theme.riverMetalness,
+      transparent: !theme.isFrozenRiver,
+      opacity: theme.isFrozenRiver ? 1.0 : 0.92,
     });
     const riverTimeUniform = { value: 0 };
+    const [ripR, ripG, ripB] = theme.riverRippleRgb;
+    const waveScale = theme.isFrozenRiver ? 0.12 : 1.0;
     riverMat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = riverTimeUniform;
       shader.vertexShader =
@@ -454,7 +465,7 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
         shader.vertexShader.replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
-          float waveH = sin(position.x * 0.55 + uTime * 2.2) * 0.045 + cos(position.z * 0.48 - uTime * 1.8) * 0.045;
+          float waveH = (sin(position.x * 0.55 + uTime * 2.2) * 0.045 + cos(position.z * 0.48 - uTime * 1.8) * 0.045) * ${waveScale.toFixed(2)};
           transformed.y += waveH;
           vWaterPos = position;`,
         );
@@ -463,8 +474,8 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
         shader.fragmentShader.replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-          float ripple = sin(vWaterPos.x * 1.4 + uTime * 2.4) * cos(vWaterPos.z * 1.2 - uTime * 2.1);
-          diffuseColor.rgb += vec3(0.06, 0.11, 0.14) * smoothstep(0.25, 0.95, ripple);`,
+          float ripple = sin(vWaterPos.x * 1.4 + uTime * ${(theme.isFrozenRiver ? 0.35 : 2.4).toFixed(2)}) * cos(vWaterPos.z * 1.2 - uTime * ${(theme.isFrozenRiver ? 0.35 : 2.1).toFixed(2)});
+          diffuseColor.rgb += vec3(${ripR.toFixed(3)}, ${ripG.toFixed(3)}, ${ripB.toFixed(3)}) * smoothstep(0.25, 0.95, ripple);`,
         );
     };
 
@@ -607,8 +618,8 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
     scene.add(roadMesh);
 
     // 5. GTA-style 4x4 Spatial Chunked Instanced Multi-Tier Forests & Natural Mountain Boulders
-    const treeProto = createTreePrototypes(textures);
-    const rockProto = createRockPrototype(textures);
+    const treeProto = createTreePrototypes(textures, theme.snowyFoliage);
+    const rockProto = createRockPrototype(textures, theme.groundRock);
     const totalTreeChunks = 16;
     const treeChunks: Array<Array<[number, number, number]>> = Array.from(
       { length: totalTreeChunks },
@@ -644,6 +655,7 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
     interface ForestChunkEntry {
       tInst: THREE.InstancedMesh;
       cInst: THREE.InstancedMesh;
+      sInst: THREE.InstancedMesh | null;
       sphere: THREE.Sphere;
     }
     const forestChunkEntries: ForestChunkEntry[] = [];
@@ -652,6 +664,10 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
       if (chunk.length === 0) continue;
       const tInst = new THREE.InstancedMesh(treeProto.trunkGeo, treeProto.trunkMat, chunk.length);
       const cInst = new THREE.InstancedMesh(treeProto.foliageGeo, treeProto.foliageMat, chunk.length);
+      const sInst =
+        treeProto.snowCapGeo && treeProto.snowCapMat
+          ? new THREE.InstancedMesh(treeProto.snowCapGeo, treeProto.snowCapMat, chunk.length)
+          : null;
       tInst.castShadow = !isSoftwareGl;
       cInst.castShadow = !isSoftwareGl;
       cInst.receiveShadow = true;
@@ -659,6 +675,12 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
       cInst.frustumCulled = true;
       tInst.matrixAutoUpdate = false;
       cInst.matrixAutoUpdate = false;
+      if (sInst) {
+        sInst.castShadow = false;
+        sInst.receiveShadow = true;
+        sInst.frustumCulled = true;
+        sInst.matrixAutoUpdate = false;
+      }
       chunk.forEach(([tx, tz, sc], idx) => {
         dummy.position.set(tx, worldTerrainHeight(tx, tz), tz);
         dummy.rotation.y = (q * 100 + idx) * 0.9;
@@ -666,7 +688,13 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
         dummy.updateMatrix();
         tInst.setMatrixAt(idx, dummy.matrix);
         cInst.setMatrixAt(idx, dummy.matrix);
-        tint.setHSL(0.28 + (idx % 5) * 0.014, 0.38, 0.24 + (idx % 4) * 0.04);
+        if (sInst) sInst.setMatrixAt(idx, dummy.matrix);
+        const hue = theme.treeHues[idx % theme.treeHues.length];
+        tint.setHSL(
+          hue,
+          theme.treeSaturation,
+          theme.treeLightnessBase + (idx % 4) * 0.04,
+        );
         cInst.setColorAt(idx, tint);
       });
       tInst.instanceMatrix.needsUpdate = true;
@@ -677,9 +705,16 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
       tInst.updateMatrix();
       cInst.updateMatrix();
       scene.add(tInst, cInst);
+      if (sInst) {
+        sInst.instanceMatrix.needsUpdate = true;
+        sInst.computeBoundingSphere();
+        sInst.updateMatrix();
+        scene.add(sInst);
+      }
       forestChunkEntries.push({
         tInst,
         cInst,
+        sInst,
         sphere: cInst.boundingSphere ? cInst.boundingSphere.clone() : new THREE.Sphere(),
       });
     }
@@ -813,7 +848,9 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
 
         const spawnWorker = (color: string, unitType: UnitType, pts: Array<[number, number]>, speed: number) => {
           const vecs = pts.map(([wx, wz]) => new THREE.Vector3(wx, worldTerrainHeight(wx, wz), wz));
-          const refs = buildSoldierModel(unitType, color, mats, 0.56);
+          const refs = buildSoldierModel(unitType, color, mats, 0.56, {
+            winterFur: theme.winterFurSoldiers,
+          });
           refs.root.position.copy(vecs[0]);
           villagersGroup.add(refs.root);
           villagers.push({
@@ -919,6 +956,7 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
           const bGroup = buildStructureMesh(b.type, b.level, s.bannerColor, mats, {
             damaged: b.damaged,
             destroyed: b.destroyed,
+            winterSnow: theme.snowyRoofs,
           });
           bGroup.scale.setScalar(0.66); // crisp proportions fitting world scale
           bGroup.position.set(b.x, 0, b.z);
@@ -955,6 +993,18 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
           clickableTargets.push(hit);
 
           detailGroup.add(bGroup);
+        }
+        if (theme.snowyRoofs) {
+          const archa = buildFestiveNewYearTree(mats, 0.85);
+          archa.position.set(2.9, 0, 3.1);
+          detailGroup.add(archa);
+          for (const lx of [-2.4, 2.4]) {
+            const lantern = buildStreetLantern(mats);
+            lantern.scale.setScalar(0.76);
+            lantern.position.set(lx, 0, 7.6);
+            if (lx > 0) lantern.rotation.y = Math.PI;
+            detailGroup.add(lantern);
+          }
         }
         sg.add(detailGroup);
 
@@ -1027,16 +1077,25 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
               ? '#9e2a2b'
               : '#9aa2ad';
         for (let h = 0; h < 3; h++) {
-          const house = buildStructureMesh('house', 1, bannerHex, mats);
+          const house = buildStructureMesh('house', 1, bannerHex, mats, {
+            winterSnow: theme.snowyRoofs,
+          });
           house.scale.setScalar(0.58);
           house.position.set((h - 1) * 1.9, 0, (h % 2) * 1.5);
           vg.add(house);
         }
         if (v.owner === 'player') {
-          const farm = buildStructureMesh('farm', 1, bannerHex, mats);
+          const farm = buildStructureMesh('farm', 1, bannerHex, mats, {
+            winterSnow: theme.snowyRoofs,
+          });
           farm.scale.setScalar(0.5);
           farm.position.set(0, 0, -2.5);
           vg.add(farm);
+        }
+        if (theme.snowyRoofs) {
+          const vTree = buildFestiveNewYearTree(mats, 0.56);
+          vTree.position.set(2.4, 0, -1.1);
+          vg.add(vTree);
         }
 
         const vRingGeo = new THREE.RingGeometry(v.territoryRadius - 0.45, v.territoryRadius, 32);
@@ -1108,6 +1167,7 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
         previewLevel,
         activeOwnedRef.current?.bannerColor || '#c99432',
         mats,
+        { winterSnow: theme.snowyRoofs },
       );
       preview.scale.setScalar(0.66);
       preview.traverse((c) => {
@@ -1201,7 +1261,9 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
           const isEnemyArmy = a.owner === 'enemy';
           const armyColor = isEnemyArmy ? '#b83b36' : '#c99432';
           for (const [uType, ox, oz] of unitSpecs) {
-            const ref = buildSoldierModel(uType, armyColor, mats, 0.88);
+            const ref = buildSoldierModel(uType, armyColor, mats, 0.88, {
+              winterFur: theme.winterFurSoldiers,
+            });
             ref.root.position.set(ox, 0, oz);
             grp.add(ref.root);
             soldiers.push(ref);
@@ -1573,6 +1635,7 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
         const vis = _frustum.intersectsSphere(fc.sphere);
         fc.tInst.visible = vis;
         fc.cInst.visible = vis;
+        if (fc.sInst) fc.sInst.visible = vis;
       }
 
       // 3. Distance LOD + Frustum culling for settlements (all castles open & visible!)
@@ -1651,12 +1714,13 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
         });
       }
 
-      // River flow animation (shader + diffuse + normal), windmill sails, chimney smoke & banners
+      // River flow animation (slowed on frozen ice), windmill sails, chimney smoke & banners
+      const flowSpeed = theme.isFrozenRiver ? 0.14 : 1.0;
       riverTimeUniform.value = elapsed;
-      textures.water.offset.y -= dt * 0.09;
-      textures.water.offset.x += dt * 0.022;
-      textures.waterNormal.offset.y -= dt * 0.12;
-      textures.waterNormal.offset.x -= dt * 0.032;
+      textures.water.offset.y -= dt * 0.09 * flowSpeed;
+      textures.water.offset.x += dt * 0.022 * flowSpeed;
+      textures.waterNormal.offset.y -= dt * 0.12 * flowSpeed;
+      textures.waterNormal.offset.x -= dt * 0.032 * flowSpeed;
       for (let i = 0; i < bannerFlags.length; i++) {
         bannerFlags[i].rotation.y = Math.sin(elapsed * 3.4 + i) * 0.2;
       }
@@ -1697,7 +1761,7 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
       }
 
       frameCounter++;
-      rig.updateSky(dt);
+      rig.updateSky(dt, camTx, camTz);
       const sunMoved = rig.updateSunTarget(camTx, camTz);
       if (sunMoved || (frameCounter % 3 === 0 && (armiesRef.current.length > 0 || villagers.length > 0))) {
         rig.invalidateShadowMap();
@@ -1762,8 +1826,10 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
       roadMat.dispose();
       treeProto.trunkGeo.dispose();
       treeProto.foliageGeo.dispose();
+      treeProto.snowCapGeo?.dispose();
       treeProto.trunkMat.dispose();
       treeProto.foliageMat.dispose();
+      treeProto.snowCapMat?.dispose();
       rockProto.rockGeo.dispose();
       rockProto.rockMat.dispose();
       worldSmokePool.forEach((sp) => sp.mat.dispose());
@@ -1776,7 +1842,7 @@ export const UnifiedEmpireView: React.FC<UnifiedEmpireViewProps> = ({
       rig.dispose();
       sceneSyncRef.current = null;
     };
-  }, []);
+  }, [mapTheme]);
 
   // Only rebuild 3D settlements/villages when buildings, ownership, or territory actually change!
   const structuralSignature = useMemo(() => {
